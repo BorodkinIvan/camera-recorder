@@ -1,0 +1,669 @@
+import { createArchivePlayer } from './playback.js';
+
+const byId = id => document.getElementById(id);
+const recordingLabels = {
+  off: 'Запись выключена',
+  starting: 'Подключение',
+  on: 'Идёт запись',
+  retry: 'Повтор подключения',
+};
+const dateFormat = new Intl.DateTimeFormat('ru-RU', {
+  timeZone: 'Europe/Moscow', dateStyle: 'short', timeStyle: 'medium',
+});
+const dateInputFormat = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Europe/Moscow',
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+});
+const numberFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
+const displayDate = timestamp => timestamp ? dateFormat.format(timestamp) : '—';
+const formatSize = bytes => bytes >= 1e9
+  ? `${numberFormat.format(bytes / 1e9)} ГБ`
+  : `${numberFormat.format(bytes / 1e6)} МБ`;
+
+function formatArchiveDuration(durationMs) {
+  if (!durationMs) return '—';
+  const seconds = Math.max(1, Math.round(durationMs / 1000));
+  if (seconds < 60) return `≈ ${seconds} с`;
+  const minutes = Math.round(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  if (!hours) return `≈ ${minutes} мин`;
+  const remainder = minutes % 60;
+  return remainder ? `≈ ${hours} ч ${remainder} мин` : `≈ ${hours} ч`;
+}
+
+function formatVideoDuration(durationMs) {
+  const seconds = Math.max(1, Math.round(durationMs / 1000));
+  const units = [[Math.floor(seconds / 3600), 'ч'], [Math.floor(seconds / 60) % 60, 'мин'], [seconds % 60, 'с']];
+  return units.filter(([value]) => value).map(([value, unit]) => value + ' ' + unit).join(' ');
+}
+
+let state;
+let dirty = false;
+let busy = false;
+let previewSaving = false;
+let pendingPreview;
+let watching = false;
+let viewVersion = 0;
+let imageUrl;
+let notice = '';
+let noticeError = false;
+let appOffline = false;
+let exportPending = false;
+const dismissedExportKey = 'camera.export.dismissed';
+let dismissedExport;
+let discardingExport;
+let discardedExport;
+let archiveMode = false;
+let scheduleForm;
+
+const cameraPanel = byId('preview').closest('.camera');
+const fullscreenButton = byId('fullscreen-button');
+const archivePlayer = createArchivePlayer({ api, exportRange, formatVideoDuration, formatSize, renderExportProgress });
+const setupDialog = byId('archive-setup');
+const setupForm = byId('archive-setup-form');
+const setupFolder = byId('archive-setup-folder');
+const setupLimit = byId('archive-setup-limit');
+
+try { dismissedExport = localStorage.getItem(dismissedExportKey); }
+catch { /* The browser may have disabled local storage. */ }
+
+function rememberDismissedExport(id) {
+  dismissedExport = id;
+  try {
+    if (id) localStorage.setItem(dismissedExportKey, id);
+    else localStorage.removeItem(dismissedExportKey);
+  } catch { /* The selection still applies to the current page. */ }
+}
+
+function formatClock(value) {
+  const parts = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(value.trim());
+  if (!parts) return null;
+  const [, hours, minutes, seconds = '00'] = parts;
+  if (Number(hours) > 23 || Number(minutes) > 59 || Number(seconds) > 59) return null;
+  return `${hours.padStart(2, '0')}:${minutes}:${seconds}`;
+}
+
+function readBoundary(boundary) {
+  const date = byId(`range-${boundary}-date`);
+  const time = byId(`range-${boundary}-time`);
+  const clock = formatClock(time.value);
+  if (!clock) {
+    time.setCustomValidity('Введите время от 00:00 до 23:59:59, например 09:30.');
+    time.reportValidity();
+    return NaN;
+  }
+  time.value = clock;
+  return Date.parse(`${date.value}T${clock}+03:00`);
+}
+
+function setBoundary(boundary, timestamp) {
+  const [date, clock] = dateInputFormat.format(timestamp).split(' ');
+  byId(`range-${boundary}-date`).value = date;
+  const time = byId(`range-${boundary}-time`);
+  time.value = clock;
+  time.setCustomValidity('');
+}
+
+function rangeError(text = '') {
+  const feedback = byId('range-error');
+  feedback.textContent = text;
+  feedback.hidden = !text;
+}
+
+function fillRecentRange() {
+  const end = Date.now();
+  setBoundary('start', end - 15 * 60_000);
+  setBoundary('end', end);
+  rangeError();
+}
+
+async function api(url, data) {
+  const response = await fetch(url, data === undefined ? undefined : {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.message || 'Операция не выполнена.');
+  return result;
+}
+
+function setNotice(text = '', error = false) {
+  notice = text;
+  noticeError = error;
+  renderNotice();
+}
+
+function renderNotice() {
+  const message = byId('notice');
+  const problem = appOffline ? 'Видеорегистратор недоступен. Проверьте окно приложения.' : state?.archiveIssue
+    || (state?.wanted ? state.captureIssue : '');
+  const text = problem || notice || (state?.demo ? 'Открыт тестовый видеопоток.' : '');
+  message.hidden = !text;
+  message.textContent = text;
+  message.dataset.error = Boolean(problem || noticeError);
+}
+
+function fillSettings() {
+  const { folder, maxBytes, seconds, url, username } = state.settings;
+  byId('folder').value = folder;
+  byId('limit').value = maxBytes / 1e9;
+  byId('seconds').value = seconds;
+  byId('url').value = url;
+  byId('username').value = username;
+  byId('password').value = '';
+  byId('password').placeholder = state.passwordSet ? 'Введён' : 'Введите пароль';
+}
+
+function showArchiveSetup() {
+  setupFolder.value = state.settings.folder;
+  setupLimit.value = state.settings.maxBytes / 1e9;
+  byId('archive-setup-limit-hint').textContent = 'По умолчанию — ' + formatSize(state.settings.maxBytes);
+  setupDialog.showModal();
+}
+
+function setupError(message = '') {
+  const alert = byId('archive-setup-error');
+  alert.textContent = message;
+  alert.hidden = !message;
+}
+
+function selectPreviewValue(id, value) {
+  const select = byId(id);
+  select.querySelector('[data-saved]')?.remove();
+  const key = String(value);
+  if (!Array.from(select.options).some(option => option.value === key)) {
+    const option = new Option(`${key} (сохранено)`, key);
+    option.dataset.saved = '';
+    select.add(option);
+  }
+  select.value = key;
+}
+
+function fillPreviewSettings() {
+  if (!state.previewControlsAvailable) return;
+  const { width, fps } = state.settings.preview;
+  selectPreviewValue('preview-width', width);
+  selectPreviewValue('preview-fps', fps);
+}
+
+function previewFeedback(text = '') {
+  const message = byId('preview-feedback');
+  message.textContent = text;
+  message.hidden = !text;
+}
+
+function renderRecordingQuality() {
+  const quality = state.recordingQuality;
+  byId('record-quality').hidden = !quality || appOffline;
+  if (!quality) return;
+  const codec = { h264: 'H.264', hevc: 'H.265', av1: 'AV1', mpeg4: 'MPEG-4' }[quality.codec]
+    ?? quality.codec.toUpperCase();
+  const fps = numberFormat.format(Math.round(quality.fps * 10) / 10);
+  const bitrate = numberFormat.format(Math.round(quality.bitrate / 100_000) / 10);
+  const format = byId('record-format');
+  format.textContent = `${quality.width}×${quality.height} · ${fps} кадр/с · ${codec} · ${bitrate} Мбит/с`;
+  format.title = quality.current ? 'Измерено по текущей записи' : 'Измерено по последнему записанному файлу';
+  const bytes = quality.bytesPerHour ?? 0;
+  const volume = byId('record-volume');
+  volume.hidden = !bytes;
+  if (bytes) volume.textContent = '≈ ' + formatSize(Math.round(bytes / 1e6) * 1e6) + '/ч';
+}
+
+function render(next) {
+  const firstRender = !state;
+  state = next;
+  if (firstRender) {
+    fillSettings();
+    fillPreviewSettings();
+    byId('connection').open = !state.demo && !state.passwordSet;
+    if (state.initialSetup && window.cameraDesktop) showArchiveSetup();
+  }
+  const controlsDisabled = appOffline || busy;
+  const streamUrl = state.settings.url ? new URL(state.settings.url) : null;
+  byId('camera-ip-label').hidden = state.demo;
+  byId('camera-label').textContent = state.demo ? 'Тестовое изображение' : streamUrl?.host ?? 'не задан';
+  renderRecordingQuality();
+  const cameraSettings = byId('camera-settings');
+  cameraSettings.hidden = state.demo || !streamUrl;
+  if (streamUrl) cameraSettings.href = `http://${streamUrl.hostname}/`;
+  byId('record-button').disabled = controlsDisabled;
+  byId('record-button').dataset.active = state.wanted;
+  byId('record-button').querySelector('span').textContent = state.wanted ? 'Выключить запись' : 'Включить запись';
+  byId('record-status').dataset.mode = state.recording;
+  byId('record-status').querySelector('span').textContent = recordingLabels[state.recording];
+  if (!state.wanted && state.schedule?.phase === 'scheduled') {
+    byId('record-status').querySelector('span').textContent = 'Запланировано';
+  }
+  scheduleForm?.render(state, appOffline);
+  const settingsDisabled = controlsDisabled || state.wanted;
+  byId('folder').disabled = settingsDisabled;
+  byId('settings-fields').disabled = settingsDisabled;
+  byId('open-recording-folder').disabled = Boolean(appOffline || !state.canOpenFolder);
+  byId('save-settings').disabled = settingsDisabled;
+  byId('preview-fields').hidden = archiveMode || !state.previewControlsAvailable;
+  byId('preview-fields').disabled = appOffline;
+  byId('archive-date-controls').hidden = !archiveMode;
+  for (const option of byId('preview-fps').options) {
+    const unavailable = Number(option.value) > (state.maxPreviewFps ?? 20);
+    option.hidden = unavailable;
+    option.disabled = unavailable;
+  }
+  byId('archive-mode').hidden = !state.archivePlaybackAvailable;
+  byId('archive-mode').disabled = appOffline && !archiveMode;
+  byId('preview-button').hidden = archiveMode;
+  byId('preview-button').disabled = appOffline;
+  byId('segment-note').textContent = state.seconds < state.settings.seconds
+    ? `При таком размере архива файлы будут длиться до ${state.seconds} с. Старые записи удаляются по мере заполнения.`
+    : 'При заполнении архива старые записи удаляются.';
+
+  const archive = state.storage;
+  byId('used-label').textContent = `${formatSize(archive.bytes)} из ${formatSize(state.settings.maxBytes)}`;
+  byId('used').max = state.settings.maxBytes;
+  byId('used').value = archive.bytes;
+  byId('archive-count').textContent = archive.count;
+  byId('archive-first').textContent = displayDate(archive.first);
+  byId('archive-last').textContent = displayDate(archive.last);
+  byId('archive-duration').textContent = formatArchiveDuration(archive.durationMs);
+  byId('fill-range').disabled = !archive.first || appOffline;
+  byId('export-fields').disabled = appOffline;
+  renderNotice();
+  renderExport();
+  if (!archiveMode && watching && (!state.live || appOffline)) showWaiting();
+}
+
+function exportMessage(current) {
+  if (current?.state !== 'ready') return '';
+  const seconds = current.info.available / 1000;
+  const duration = seconds >= 60 ? formatVideoDuration(current.info.available) : `${numberFormat.format(seconds)} с`;
+  const size = current.info.size ? ` · ${formatSize(current.info.size)}` : '';
+  const message = `Готово к скачиванию. ${duration}${size}.`;
+  const gaps = current.info.gaps?.filter(gap => gap.end - gap.start >= 1000);
+  if (!gaps?.length) return message;
+  const formatTime = timestamp => dateInputFormat.format(Math.round(timestamp / 1000) * 1000);
+  const differentDates = formatTime(gaps[0].start).slice(0, 10) !== formatTime(gaps.at(-1).end).slice(0, 10);
+  const boundary = timestamp => differentDates
+    ? displayDate(Math.round(timestamp / 1000) * 1000)
+    : formatTime(timestamp).split(' ')[1];
+  const ranges = gaps.slice(0, 3).map(gap => boundary(gap.start) + '–' + boundary(gap.end));
+  if (gaps.length > ranges.length) ranges.push(`ещё ${gaps.length - ranges.length}`);
+  const missing = Math.round(gaps.reduce((sum, gap) => sum + gap.end - gap.start, 0) / 1000);
+  return `${message} По времени архива отсутствует около ${numberFormat.format(missing)} с записи (${ranges.join(', ')}).`;
+}
+
+function renderExportProgress(id, working, progress) {
+  const panel = byId(id);
+  panel.hidden = !working;
+  if (!working) return;
+  const label = panel.querySelector('.progress-label');
+  const percent = panel.querySelector('.progress-percent');
+  const bar = panel.querySelector('progress');
+  const stage = progress?.stage;
+  const message = stage === 'encoding' ? 'Кодируем видео' : stage === 'finishing' ? 'Проверяем MP4' : 'Собираем файлы записи';
+  if (label.textContent !== message) label.textContent = message;
+  const determinate = stage === 'encoding' && progress.totalMs > 0;
+  percent.hidden = !determinate;
+  if (determinate) {
+    const value = Math.min(99, Math.floor(100 * progress.encodedMs / progress.totalMs));
+    bar.value = value;
+    percent.textContent = value + '%';
+  } else {
+    bar.removeAttribute('value');
+  }
+}
+
+function renderExport() {
+  const current = state?.export?.id === discardedExport ? null : state?.export;
+  const working = exportPending || current?.state === 'working';
+  const dismissed = current && current.id === dismissedExport;
+  const deleting = current && current.id === discardingExport;
+  const result = byId('export-result');
+  const download = byId('download');
+  archivePlayer.renderExport({ current: deleting ? null : current, working, blocked: appOffline || working || discardingExport,
+    sizeRatio: state?.exportSizeRatio, messageFor: exportMessage });
+  renderExportProgress('range-export-progress', working, current?.progress);
+  byId('export-button').disabled = Boolean(working || discardingExport);
+  byId('export-button').textContent = working ? 'Готовим видео…' : 'Подготовить MP4';
+  byId('show-export').hidden = !(dismissed && current.state === 'ready') || Boolean(working || appOffline);
+  result.hidden = !current || Boolean(working || dismissed);
+  if (result.hidden) return;
+  const close = byId('close-export');
+  close.disabled = Boolean(deleting || (appOffline && current.state === 'ready'));
+  close.title = current.state === 'ready' ? 'Закрыть и удалить временный MP4' : 'Закрыть';
+  close.setAttribute('aria-label', close.title);
+  result.dataset.error = current.state === 'error';
+  download.hidden = current.state !== 'ready' || deleting;
+  const message = deleting ? 'Удаляем временный MP4…' : exportMessage(current) || current.message;
+  if (current.state === 'ready') {
+    download.href = '/api/download?id=' + encodeURIComponent(current.id);
+  }
+  const feedback = byId('export-message');
+  if (feedback.textContent !== message) feedback.textContent = message;
+}
+
+async function poll() {
+  try {
+    const result = await api('/api/state');
+    if (result.scheduleAvailable && !scheduleForm) {
+      const { createScheduleForm } = await import('./schedule.js');
+      scheduleForm = createScheduleForm({ api, formatClock, dateInputFormat, displayDate, formatSize, update: render });
+    }
+    appOffline = false;
+    render(result);
+  } catch {
+    appOffline = true;
+    if (state) render(state);
+    else renderNotice();
+  } finally {
+    setTimeout(poll, state?.export?.state === 'working' || exportPending ? 450 : 1200);
+  }
+}
+
+function showWaiting() {
+  byId('preview').hidden = true;
+  byId('view-empty').hidden = false;
+  byId('live-badge').hidden = true;
+  byId('view-title').textContent = watching ? 'Подключение к камере' : 'Поток не открыт';
+  byId('view-caption').textContent = watching
+    ? (appOffline ? 'Видеорегистратор недоступен.' : (state?.previewIssue ?? state?.captureIssue) || 'Ожидаем видеопоток.')
+    : 'Откройте онлайн-просмотр, чтобы увидеть изображение с камеры.';
+}
+
+async function getFrame(version) {
+  if (!watching || version !== viewVersion) return;
+  const started = performance.now();
+  try {
+    const response = await fetch('/api/frame', { signal: AbortSignal.timeout(2500) });
+    if (response.status === 200) {
+      const jpeg = await response.blob();
+      if (!watching || version !== viewVersion) return;
+      const old = imageUrl;
+      imageUrl = URL.createObjectURL(jpeg);
+      byId('preview').src = imageUrl;
+      byId('preview').hidden = false;
+      byId('view-empty').hidden = true;
+      byId('live-badge').hidden = false;
+      if (old) URL.revokeObjectURL(old);
+    } else {
+      showWaiting();
+    }
+  } catch {
+    if (version === viewVersion) showWaiting();
+  }
+  if (watching && version === viewVersion) {
+    const interval = 1000 / (state?.settings.preview?.fps ?? 5);
+    setTimeout(() => getFrame(version), Math.max(0, interval - (performance.now() - started)));
+  }
+}
+
+byId('preview-button').addEventListener('click', event => {
+  watching = !watching;
+  viewVersion++;
+  event.currentTarget.dataset.watching = String(watching);
+  showWaiting();
+  if (watching) {
+    getFrame(viewVersion);
+  } else {
+    byId('preview').removeAttribute('src');
+    if (imageUrl) URL.revokeObjectURL(imageUrl);
+    imageUrl = undefined;
+  }
+});
+
+byId('archive-mode').addEventListener('click', () => {
+  archiveMode = !archiveMode;
+  viewVersion++;
+  byId('camera-view').hidden = archiveMode;
+  byId('archive-player').hidden = !archiveMode;
+  byId('camera-title').textContent = archiveMode ? 'Просмотр архива' : 'Онлайн-просмотр';
+  byId('archive-mode').textContent = archiveMode ? 'К онлайн-просмотру' : 'Просмотр архива';
+  byId('live-badge').hidden = true;
+  render(state);
+  if (archiveMode) {
+    archivePlayer.open(state.storage.last);
+  } else {
+    archivePlayer.close();
+    showWaiting();
+    if (watching) getFrame(viewVersion);
+  }
+});
+
+function updateFullscreenButton() {
+  const expanded = document.fullscreenElement === cameraPanel || cameraPanel.classList.contains('expanded');
+  fullscreenButton.textContent = expanded ? 'Выйти из полного экрана' : 'На весь экран';
+}
+
+function expandInPage(expanded) {
+  cameraPanel.classList.toggle('expanded', expanded);
+  document.querySelectorAll('.topbar, #notice, .layout > .column:last-child').forEach(element => {
+    element.inert = expanded;
+  });
+  updateFullscreenButton();
+}
+
+fullscreenButton.addEventListener('click', async () => {
+  if (document.fullscreenElement === cameraPanel) {
+    await document.exitFullscreen();
+    return;
+  }
+  if (cameraPanel.classList.contains('expanded')) {
+    expandInPage(false);
+    return;
+  }
+  if (document.fullscreenEnabled) {
+    try {
+      await cameraPanel.requestFullscreen();
+      return;
+    } catch {
+      // Some embedded browsers deny native fullscreen but allow the page to fill its viewport.
+    }
+  }
+  expandInPage(true);
+});
+document.addEventListener('fullscreenchange', updateFullscreenButton);
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && cameraPanel.classList.contains('expanded')) {
+    expandInPage(false);
+    fullscreenButton.focus();
+  }
+});
+
+byId('settings-form').addEventListener('input', () => { dirty = true; });
+setupForm.addEventListener('input', () => setupError());
+byId('archive-setup-later').addEventListener('click', () => setupDialog.close());
+byId('archive-setup-browse').addEventListener('click', async () => {
+  try {
+    const folder = await window.cameraDesktop.chooseRecordingFolder(setupFolder.value.trim());
+    if (folder) {
+      setupFolder.value = folder;
+      setupError();
+    }
+  } catch {
+    setupError('Не удалось открыть выбор папки. Укажите путь вручную.');
+  }
+});
+setupDialog.addEventListener('cancel', event => {
+  if (byId('archive-setup-save').disabled) event.preventDefault();
+});
+setupForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const seconds = Number(setupForm.elements['archive-setup-minutes'].value) * 60;
+  const settings = {
+    ...state.settings,
+    folder: setupFolder.value.trim(),
+    maxBytes: Math.round(setupLimit.valueAsNumber * 1e9),
+    seconds,
+    password: '',
+  };
+  const fields = byId('archive-setup-fields');
+  const save = byId('archive-setup-save');
+  const later = byId('archive-setup-later');
+  setupError();
+  fields.disabled = save.disabled = later.disabled = true;
+  try {
+    state = await api('/api/settings', settings);
+    fillSettings();
+    dirty = false;
+    setupDialog.close();
+    render(state);
+  } catch (error) {
+    setupError(error.message);
+  } finally {
+    fields.disabled = save.disabled = later.disabled = false;
+  }
+});
+byId('open-recording-folder').addEventListener('click', async () => {
+  try { await api('/api/open-recording-folder', {}); }
+  catch (error) { setNotice(error.message, true); }
+});
+byId('preview-fields').addEventListener('change', async () => {
+  pendingPreview = {
+    width: Number(byId('preview-width').value),
+    fps: Number(byId('preview-fps').value),
+  };
+  previewFeedback();
+  if (previewSaving) return;
+  previewSaving = true;
+  try {
+    while (pendingPreview) {
+      const choice = pendingPreview;
+      pendingPreview = undefined;
+      if (state.settings.preview.source) choice.source = state.settings.preview.source;
+      try {
+        render(await api('/api/preview-settings', choice));
+      } catch (error) {
+        if (!pendingPreview) {
+          fillPreviewSettings();
+          previewFeedback(error.message);
+        }
+      }
+    }
+  } finally {
+    previewSaving = false;
+  }
+});
+byId('settings-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const body = {
+    folder: byId('folder').value.trim(), maxBytes: Math.round(byId('limit').valueAsNumber * 1e9),
+    seconds: byId('seconds').valueAsNumber, url: byId('url').value.trim(),
+    username: byId('username').value, password: byId('password').value,
+  };
+  busy = true;
+  render(state);
+  try {
+    state = await api('/api/settings', body);
+    fillSettings();
+    dirty = false;
+    setNotice('Настройки сохранены.');
+  } catch (error) {
+    setNotice(error.message, true);
+  } finally {
+    busy = false;
+    render(state);
+  }
+});
+
+byId('record-button').addEventListener('click', async () => {
+  if (!state.wanted && dirty) {
+    setNotice('Сохраните изменения в настройках перед включением записи.', true);
+    return;
+  }
+  const enabled = !state.wanted;
+  busy = true;
+  setNotice();
+  render(state);
+  try { state = await api('/api/record', { enabled }); }
+  catch (error) { setNotice(error.message, true); }
+  finally {
+    busy = false;
+    render(state);
+  }
+});
+
+byId('fill-range').addEventListener('click', () => {
+  setBoundary('start', Math.floor(state.storage.first / 1000) * 1000);
+  setBoundary('end', Math.min(Date.now(), Math.ceil(state.storage.last / 1000) * 1000));
+  rangeError();
+});
+byId('recent-range').addEventListener('click', fillRecentRange);
+byId('close-export').addEventListener('click', async () => {
+  const current = state?.export;
+  if (!current || discardingExport) return;
+  if (current.state === 'ready') {
+    discardingExport = current.id;
+    rangeError();
+    renderExport();
+    try {
+      await api('/api/export/discard', { id: current.id });
+      discardedExport = current.id;
+      if (state.export?.id === current.id) state.export = null;
+      if (dismissedExport === current.id) rememberDismissedExport();
+    } catch (error) {
+      rangeError(error.message);
+      return;
+    } finally {
+      discardingExport = undefined;
+      renderExport();
+    }
+  } else {
+    rememberDismissedExport(current.id);
+    renderExport();
+  }
+  byId('export-button').focus();
+});
+byId('show-export').addEventListener('click', () => {
+  rememberDismissedExport();
+  renderExport();
+  byId('download').focus();
+});
+for (const id of ['download', 'archive-download']) {
+  byId(id).addEventListener('click', () => {
+    if (state?.export?.state === 'ready') rememberDismissedExport(state.export.id);
+  });
+}
+byId('export-fields').addEventListener('input', event => {
+  if (event.target.type === 'text') event.target.setCustomValidity('');
+  rangeError();
+});
+
+async function exportRange(start, end, region) {
+  if (exportPending || state.export?.state === 'working') throw new Error('Дождитесь окончания текущей выгрузки.');
+  exportPending = true;
+  rangeError();
+  renderExport();
+  try {
+    const { id } = await api('/api/export', { start, end, region });
+    if (state.export?.id !== id) state.export = { id, state: 'working' };
+    return id;
+  } finally {
+    exportPending = false;
+    renderExport();
+  }
+}
+
+byId('export-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const start = readBoundary('start');
+  if (!Number.isFinite(start)) return;
+  const end = readBoundary('end');
+  if (!Number.isFinite(end)) return;
+  if (start >= end) {
+    rangeError('Конец интервала должен быть позже начала.');
+    return;
+  }
+  try { await exportRange(start, end); }
+  catch (error) { rangeError(error.message); }
+});
+
+for (const id of ['settings-panel', 'export-panel']) {
+  const panel = byId(id);
+  const key = `camera.${id}.open`;
+  try { panel.open = localStorage.getItem(key) === 'true'; }
+  catch { /* The HTML starts with collapsed panels if browser storage is unavailable. */ }
+  panel.addEventListener('toggle', () => {
+    try { localStorage.setItem(key, String(panel.open)); }
+    catch { /* The panel still works for the current page. */ }
+  });
+}
+
+fillRecentRange();
+poll();

@@ -1,0 +1,48 @@
+name: Windows build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    if: github.ref == 'refs/heads/main'
+    concurrency: camera-recorder-windows-build
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Read version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid release version.' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - run: npm ci
+      - run: npm run build:release
+      - name: Check release files
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          Set-Location "dist/release-$env:RELEASE_VERSION"
+          foreach ($line in Get-Content SHA256SUMS.txt) {
+            $expected, $file = $line -split '  ', 2
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $expected) {
+              throw "SHA-256 mismatch: $file"
+            }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: camera-recorder-${{ steps.version.outputs.version }}
+          path: dist/release-${{ steps.version.outputs.version }}/
+          if-no-files-found: error
+          compression-level: 0

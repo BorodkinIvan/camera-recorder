@@ -1,0 +1,44 @@
+{
+  "name": "camera-recorder",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Локальный видеорегистратор для Windows",
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "desktop": "electron .",
+    "build:win": "electron-builder --win --x64",
+    "build:release": "node build/release.mjs"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.1"
+  },
+  "build": {
+    "appId": "ru.optifactory.camera-recorder",
+    "productName": "Видеорегистратор",
+    "files": [
+      "*.mjs",
+      "desktop/*.cjs",
+      "desktop/icons/*.png",
+      "desktop/icons/app.ico",
+      "public/**/*"
+    ],
+    "extraResources": [
+      { "from": "build/ffmpeg", "to": "ffmpeg" }
+    ],
+    "win": {
+      "icon": "desktop/icons/app.ico",
+      "target": "nsis"
+    },
+    "nsis": {
+      "artifactName": "Видеорегистратор-Setup-${version}.${ext}",
+      "shortcutName": "Видеорегистратор",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "selectPerMachineByDefault": false,
+      "include": "build/installer.nsh",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}

@@ -1,0 +1,156 @@
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const require = createRequire(import.meta.url);
+const metadata = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+const version = metadata.version;
+if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Build on Windows x64.');
+if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Use a numeric major.minor.patch version.');
+
+const cache = path.join(root, '.build-cache');
+const staging = path.join(cache, `release-${version}`);
+const output = path.join(root, 'dist', `release-${version}`);
+await Promise.all([mkdir(staging, { recursive: true }), mkdir(output, { recursive: true })]);
+
+const releaseUrl = `https://github.com/BorodkinIvan/camera-recorder/releases/download/v${version}`;
+const variants = [
+  { id: 'modern', label: 'win10-win11', electron: metadata.devDependencies.electron, mediaVersion: '9.0.2',
+    mediaHash: '4705843ccaaf54257c16ad90f3e952ece33c17df964ecf7bfdbb0f49c7171077' },
+  { id: 'legacy', label: 'win7-win8', electron: '22.3.27', mediaVersion: '7.0',
+    mediaHash: 'ab1177002ea1d2d73f412572d1321b490ae578c436671ccabf2653915010c6fa' },
+];
+
+const builderBinaries = 'https://github.com/electron-userland/electron-builder-binaries/releases/download';
+const tools = [
+  { tag: 'nsis-3.0.4.1', hash: '9877df902530f96357d13a7a31ae2b9df67f48b11ffc9a1700a7c961574ec5fa' },
+  { tag: 'nsis-resources-3.4.1', hash: '593a9a92ef958321293ac6a2ee61e64bf1bd543142a5bd6b3d310709cc924103' },
+];
+const sevenZip = path.join(path.dirname(require.resolve('electron-winstaller/package.json')), 'vendor', '7z.exe');
+const builder = require.resolve('electron-builder/out/cli/cli');
+const releaseFiles = new Set();
+const releaseFolders = new Set();
+
+function run(command, args, cwd = root) {
+  const result = spawnSync(command, args, {
+    cwd, stdio: 'inherit', windowsHide: true,
+    env: { ...process.env, ELECTRON_BUILDER_CACHE: path.join(cache, 'builder') },
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`${path.basename(command)} exited with ${result.status}.`);
+}
+
+async function sha256(file) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+async function checkedDownload(url, file, expected) {
+  const existing = await stat(file).catch(() => null);
+  if (existing?.isFile() && await sha256(file) === expected) return file;
+  const partial = `${file}.part`;
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
+    if (!response.ok) throw new Error(`Download returned HTTP ${response.status}: ${url}`);
+    await pipeline(response.body, createWriteStream(partial));
+    if (await sha256(partial) !== expected) throw new Error(`SHA-256 mismatch: ${url}`);
+    await rename(partial, file);
+    return file;
+  } finally {
+    await rm(partial, { force: true });
+  }
+}
+
+async function electronArchive({ electron }) {
+  const base = `https://github.com/electron/electron/releases/download/v${electron}`;
+  const name = `electron-v${electron}-win32-x64.zip`;
+  const response = await fetch(`${base}/SHASUMS256.txt`, { signal: AbortSignal.timeout(25_000) });
+  if (!response.ok) throw new Error(`Missing Electron checksums for ${electron}.`);
+  const checksum = (await response.text()).split(/\r?\n/).map(line => line.trim().split(/\s+/))
+    .find(([, file]) => file === name || file === `*${name}`)?.[0];
+  if (!/^[\da-f]{64}$/.test(checksum ?? '')) throw new Error(`Missing SHA-256 for ${name}.`);
+  return checkedDownload(`${base}/${name}`, path.join(cache, name), checksum);
+}
+
+async function nsisTools() {
+  return Promise.all(tools.map(async ({ tag, hash }) => {
+    const file = await checkedDownload(`${builderBinaries}/${tag}/${tag}.7z`, path.join(cache, `${tag}.7z`), hash);
+    const folder = path.join(staging, tag);
+    run(sevenZip, ['x', '-y', `-o${folder}`, file]);
+    return folder;
+  }));
+}
+
+async function runtimeFiles(folder, relative = '') {
+  for (const entry of await readdir(folder, { withFileTypes: true })) {
+    const target = `${relative}${entry.name}`;
+    if (entry.isDirectory()) {
+      releaseFolders.add(target);
+      await runtimeFiles(path.join(folder, entry.name), `${target}\\`);
+    } else if (entry.isFile()) {
+      releaseFiles.add(target);
+    } else {
+      throw new Error(`Unexpected item in Windows bundle: ${target}`);
+    }
+  }
+}
+
+const [electronZips, [nsis, nsisPlugins]] = await Promise.all([
+  Promise.all(variants.map(electronArchive)), nsisTools(),
+]);
+const defines = { VERSION: version, SETUP_FILE: path.join(output, 'CameraRecorder-Setup.exe'),
+  PLUGINS: path.join(nsisPlugins, 'plugins', 'x86-unicode') };
+
+for (const [index, variant] of variants.entries()) {
+  const bundle = path.join(staging, variant.id);
+  const configFile = `${bundle}.json`;
+  const { nsis: _offline, extraResources: _media, ...config } = metadata.build;
+  await writeFile(configFile, JSON.stringify({
+    ...config,
+    executableName: 'CameraRecorder',
+    electronVersion: variant.electron,
+    electronDist: electronZips[index],
+    asar: variant.id !== 'legacy',
+    directories: { output: bundle },
+  }));
+  run(process.execPath, [builder, '--win', '--x64', '--dir', '--publish', 'never', '--config', configFile]);
+
+  const unpacked = path.join(bundle, 'win-unpacked');
+  const payload = `CameraRecorder-${variant.label}-x64.7z`;
+  const archive = path.join(output, payload);
+  await rm(archive, { force: true });
+  run(sevenZip, ['a', '-t7z', '-m0=LZMA2', '-mx=5', '-mmt=2', archive, '.\\*'], unpacked);
+  await runtimeFiles(unpacked);
+
+  const prefix = variant.id.toUpperCase();
+  const mediaDir = `ffmpeg-${variant.mediaVersion}-essentials_build`;
+  defines[`${prefix}_URL`] = `${releaseUrl}/${payload}`;
+  defines[`${prefix}_HASH`] = await sha256(archive);
+  defines[`${prefix}_MEDIA_DIR`] = mediaDir;
+  defines[`${prefix}_MEDIA_URL`] = `https://github.com/GyanD/codexffmpeg/releases/download/${variant.mediaVersion}/${mediaDir}.7z`;
+  defines[`${prefix}_MEDIA_HASH`] = variant.mediaHash;
+}
+
+for (const file of ['ffmpeg.exe', 'ffprobe.exe', 'LICENSE']) releaseFiles.add(`resources\\ffmpeg\\${file}`);
+releaseFolders.add('resources\\ffmpeg');
+const removal = path.join(staging, 'remove-runtime.nsh');
+await writeFile(removal, [
+  ...[...releaseFiles].sort().map(file => `Delete "$INSTDIR\\${file}"`),
+  ...[...releaseFolders].sort((a, b) => b.length - a.length).map(folder => `RMDir "$INSTDIR\\${folder}"`),
+].join('\n') + '\n');
+defines.REMOVE_RUNTIME = removal;
+
+run(path.join(nsis, 'Bin', 'makensis.exe'), [
+  ...Object.entries(defines).map(([name, value]) => `/D${name}=${value}`), 'setup.nsi',
+], path.join(root, 'build'));
+
+const files = ['CameraRecorder-Setup.exe', ...variants.map(variant => `CameraRecorder-${variant.label}-x64.7z`)];
+const checksums = await Promise.all(files.map(async file => `${await sha256(path.join(output, file))}  ${file}`));
+await writeFile(path.join(output, 'SHA256SUMS.txt'), `${checksums.join('\n')}\n`);

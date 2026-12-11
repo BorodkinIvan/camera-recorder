@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Видеорегистратор</title>
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true"><i></i></span>
+        <div>
+          <h1>Видеорегистратор</h1>
+          <p class="brand-meta">
+            <span class="camera-address"><strong id="camera-ip-label">IP камеры</strong> <span id="camera-label">не задан</span></span>
+            <span class="record-quality" id="record-quality" hidden>
+              <strong>Текущее качество записи</strong>
+              <span id="record-format"></span>
+              <span id="record-volume" title="Примерный расход места по размеру недавних файлов записи"></span>
+            </span>
+          </p>
+        </div>
+      </div>
+      <div class="record-controls">
+        <span class="badge" id="record-status" role="status"><i></i><span>Загрузка</span></span>
+        <button id="schedule-open" class="button subtle" type="button" aria-haspopup="dialog" hidden>По расписанию</button>
+        <button id="record-button" class="button primary record" type="button" disabled><i aria-hidden="true"></i><span>Включить запись</span></button>
+      </div>
+    </div>
+  </header>
+  <main>
+    <div id="notice" class="notice" role="status" hidden></div>
+    <div class="layout">
+      <div class="column">
+        <section class="panel camera" aria-labelledby="camera-title">
+          <div class="heading camera-heading">
+            <div class="title-line">
+              <h2 id="camera-title">Онлайн-просмотр</h2>
+              <span class="badge live-badge" id="live-badge" hidden><i></i>В эфире</span>
+            </div>
+            <fieldset class="preview-controls" id="preview-fields" disabled hidden>
+              <label>Ширина, пикс.
+                <select id="preview-width">
+                  <option value="320">320</option>
+                  <option value="640">640</option>
+                  <option value="960">960</option>
+                  <option value="1280">1280</option>
+                  <option value="1920">1920</option>
+                </select>
+              </label>
+              <label>Кадров/с
+                <select id="preview-fps">
+                  <option value="1">1</option>
+                  <option value="5">5</option>
+                  <option value="10">10</option>
+                  <option value="15">15</option>
+                  <option value="20">20</option>
+                  <option value="25">25</option>
+                </select>
+              </label>
+            </fieldset>
+            <div class="playback-date" id="archive-date-controls" hidden>
+              <div class="archive-calendar" id="archive-calendar">
+                <button class="button subtle" type="button" id="archive-date-toggle" aria-controls="archive-calendar-panel" aria-expanded="false">
+                  <span id="archive-date-label">Выбрать день</span><span aria-hidden="true">▾</span>
+                </button>
+                <div class="calendar-panel" id="archive-calendar-panel" aria-label="Календарь архива" hidden>
+                  <div class="calendar-heading">
+                    <button class="button subtle icon-button" type="button" id="calendar-prev" aria-label="Предыдущий месяц">‹</button>
+                    <strong id="calendar-month" aria-live="polite"></strong>
+                    <button class="button subtle icon-button" type="button" id="calendar-next" aria-label="Следующий месяц">›</button>
+                  </div>
+                  <div class="calendar-week" aria-hidden="true"><span>Пн</span><span>Вт</span><span>Ср</span><span>Чт</span><span>Пт</span><span>Сб</span><span>Вс</span></div>
+                  <div class="calendar-days" id="calendar-days"></div>
+                  <p class="quiet calendar-legend" id="calendar-legend"><i aria-hidden="true"></i> Есть запись</p>
+                  <p class="quiet" id="calendar-feedback" role="status" hidden></p>
+                </div>
+              </div>
+              <span class="quiet">Московское время</span>
+            </div>
+            <div class="preview-actions">
+              <button type="button" class="button subtle" id="archive-mode" hidden>Просмотр архива</button>
+              <button type="button" class="button subtle" id="preview-button" data-watching="false" disabled>
+                <span class="preview-open-label">Открыть поток</span>
+                <span class="preview-close-label">Закрыть поток</span>
+              </button>
+              <button type="button" class="button subtle" id="fullscreen-button">На весь экран</button>
+            </div>
+            <p class="help preview-feedback" id="preview-feedback" role="status" hidden></p>
+          </div>
+          <div class="view" id="camera-view">
+            <img id="preview" alt="Видеопоток камеры" hidden>
+            <div class="view-empty" id="view-empty">
+              <span class="lens-icon" aria-hidden="true"></span>
+              <strong id="view-title">Поток не открыт</strong>
+              <span id="view-caption">Откройте онлайн-просмотр, чтобы увидеть изображение с камеры.</span>
+            </div>
+          </div>
+          <div class="archive-player" id="archive-player" hidden>
+            <div class="view" id="archive-view">
+              <div id="archive-picture" class="archive-picture">
+                <video id="archive-video" playsinline muted preload="auto" aria-hidden="true"></video>
+                <video id="archive-video-next" playsinline muted preload="auto" aria-hidden="true"></video>
+                <button id="archive-region-frame" class="region-frame" type="button" aria-label="Переместить рамку стрелками" hidden></button>
+              </div>
+              <p class="view-empty" id="archive-playback-status" role="status">Выберите день архива.</p>
+            </div>
+            <div class="playback-timeline">
+              <div class="playback-controls">
+                <div class="playback-actions">
+                  <button class="button subtle" id="archive-play" type="button" disabled>Пуск</button>
+                  <label>Скорость
+                    <select id="archive-speed">
+                      <option value="1">1×</option><option value="2">2×</option><option value="4">4×</option>
+                    </select>
+                  </label>
+                  <output id="archive-clock" for="archive-position" aria-live="off">—</output>
+                </div>
+                <div class="playback-actions">
+                  <button class="button subtle icon-button" type="button" id="timeline-prev" aria-label="Шкала раньше" disabled>‹</button>
+                  <label>Масштаб
+                    <select id="timeline-scale" disabled>
+                      <option value="86400">24 ч</option><option value="43200">12 ч</option><option value="21600">6 ч</option>
+                      <option value="10800">3 ч</option><option value="3600">1 ч</option>
+                      <option value="900">15 мин</option><option value="300">5 мин</option><option value="60">1 мин</option>
+                    </select>
+                  </label>
+                  <button class="button subtle icon-button" type="button" id="timeline-next" aria-label="Шкала позже" disabled>›</button>
+                </div>
+              </div>
+              <div class="timeline-slider">
+                <div class="timeline-rail" aria-hidden="true">
+                  <div class="timeline-track" id="archive-track"></div>
+                  <div id="archive-selection" class="timeline-selection" hidden></div>
+                  <i class="timeline-mark" id="timeline-start-mark" hidden></i>
+                  <i class="timeline-mark" id="timeline-end-mark" hidden></i>
+                </div>
+                <input type="range" min="0" max="86400" step="1" value="0" id="archive-position" aria-label="Время записи" disabled>
+              </div>
+              <div class="timeline-ticks" id="timeline-ticks" aria-hidden="true"></div>
+              <div class="clip-actions">
+                <button class="button subtle" type="button" id="archive-select-region" disabled>Выделить область</button>
+                <button class="button subtle" type="button" id="archive-start" disabled>Отметить начало</button>
+                <button class="button subtle" type="button" id="archive-end" disabled>Отметить конец</button>
+                <button class="text-button" type="button" id="archive-clear" hidden>Сбросить</button>
+                <button class="button primary" type="button" id="archive-export" disabled>Подготовить фрагмент</button>
+                <a class="button primary" id="archive-download" href="/" download hidden>Скачать фрагмент</a>
+              </div>
+              <div class="region-tools" id="archive-region-tools" hidden>
+                <label for="archive-region-size">Размер области</label>
+                <input type="range" min="10" max="95" step="5" value="50" id="archive-region-size" aria-label="Размер области">
+                <output id="archive-region-percent" for="archive-region-size" aria-live="off">50%</output>
+                <button class="button subtle" type="button" id="archive-region-zoom">Увеличить</button>
+                <button class="text-button" type="button" id="archive-region-cancel">Отменить выделение</button>
+              </div>
+              <p class="help selection-estimate" id="archive-selection-estimate" role="status" hidden></p>
+              <div class="export-progress" id="archive-export-progress" hidden>
+                <div><span class="progress-label" role="status"></span><strong class="progress-percent" hidden></strong></div>
+                <progress max="100" aria-label="Подготовка фрагмента"></progress>
+              </div>
+              <p class="help" id="archive-export-status" role="status" hidden></p>
+            </div>
+          </div>
+        </section>
+      </div>
+      <div class="column">
+        <section class="panel archive" aria-labelledby="archive-title">
+          <div class="heading">
+            <h2 id="archive-title">Архив</h2>
+            <span class="quiet" id="used-label">0 МБ</span>
+          </div>
+          <div class="archive-content">
+            <progress id="used" value="0" max="1" aria-label="Занято в архиве"></progress>
+            <div class="archive-dates">
+              <div><span>Начало архива</span><strong id="archive-first">—</strong></div>
+              <div><span>Конец архива</span><strong id="archive-last">—</strong></div>
+              <div><span>Общая длительность</span><strong id="archive-duration">—</strong></div>
+              <div><span>Видеофайлы</span><strong id="archive-count">0</strong></div>
+            </div>
+          </div>
+        </section>
+        <details class="panel panel-disclosure" id="settings-panel" aria-labelledby="settings-title">
+          <summary class="heading"><h2 id="settings-title">Настройки видеорегистратора</h2></summary>
+          <form id="settings-form" class="panel-form">
+            <div class="folder-setting">
+              <label for="folder">Папка для записи</label>
+              <div class="folder-controls">
+                <input id="folder" type="text" required spellcheck="false" placeholder="D:\Видео" disabled>
+                <button class="button subtle" id="open-recording-folder" type="button"
+                  title="Открыть сохранённую папку записи в Проводнике" disabled>Открыть</button>
+              </div>
+            </div>
+            <fieldset id="settings-fields" disabled>
+              <div class="form-pair">
+                <label>Размер архива, ГБ
+                  <input id="limit" type="number" min="0.01" max="100000" step="any" required>
+                </label>
+                <label>Длительность файла, с
+                  <input id="seconds" type="number" min="5" max="3600" required>
+                </label>
+              </div>
+              <p class="help" id="segment-note">При заполнении архива старые записи удаляются.</p>
+              <details id="connection">
+                <summary>Подключение к камере</summary>
+                <div class="connection-fields">
+                  <label>Адрес RTSP
+                    <input id="url" type="text" placeholder="rtsp://camera.example:554/streaming/video0" spellcheck="false" autocapitalize="off">
+                  </label>
+                  <div class="form-pair">
+                    <label>Логин
+                      <input id="username" type="text" spellcheck="false" autocomplete="off">
+                    </label>
+                    <label>Пароль
+                      <input id="password" type="password" autocomplete="off" placeholder="Введите пароль">
+                    </label>
+                  </div>
+                  <p class="help">После перезапуска приложения пароль вводится заново.</p>
+                </div>
+              </details>
+            </fieldset>
+            <div class="settings-actions">
+              <button class="button primary" id="save-settings" type="submit" disabled>Сохранить настройки</button>
+              <a class="button subtle" id="camera-settings" target="_blank" rel="noopener noreferrer"
+                aria-label="Настройки камеры в новой вкладке" hidden>
+                Настройки камеры <span aria-hidden="true">↗</span>
+              </a>
+            </div>
+          </form>
+        </details>
+        <details class="panel panel-disclosure" id="export-panel" aria-labelledby="export-title">
+          <summary class="heading"><h2 id="export-title">Выгрузка видео</h2></summary>
+          <form id="export-form" class="panel-form">
+            <fieldset id="export-fields" disabled>
+              <div class="range-shortcuts">
+                <button class="text-button" id="recent-range" type="button">Последние 15 минут</button>
+                <button class="text-button" id="fill-range" type="button" disabled>Весь архив</button>
+              </div>
+              <fieldset class="range-bound">
+                <legend>Начало</legend>
+                <div class="range-pair">
+                  <label>Дата
+                    <input type="date" id="range-start-date" aria-label="Дата начала" required>
+                  </label>
+                  <label>Время
+                    <input type="text" id="range-start-time" aria-label="Время начала" aria-describedby="range-help"
+                      placeholder="ЧЧ:ММ:СС" autocomplete="off" spellcheck="false" maxlength="8" required>
+                  </label>
+                </div>
+              </fieldset>
+              <fieldset class="range-bound">
+                <legend>Конец</legend>
+                <div class="range-pair">
+                  <label>Дата
+                    <input type="date" id="range-end-date" aria-label="Дата конца" required>
+                  </label>
+                  <label>Время
+                    <input type="text" id="range-end-time" aria-label="Время конца" aria-describedby="range-help"
+                      placeholder="ЧЧ:ММ:СС" autocomplete="off" spellcheck="false" maxlength="8" required>
+                  </label>
+                </div>
+              </fieldset>
+              <p class="help" id="range-help">Московское время. Введите ЧЧ:ММ или ЧЧ:ММ:СС.</p>
+              <p class="range-error" id="range-error" role="status" hidden></p>
+              <div class="export-actions">
+                <button class="button primary" id="export-button" type="submit">Подготовить MP4</button>
+                <button class="button subtle" id="show-export" type="button" hidden>Показать готовый MP4</button>
+              </div>
+            </fieldset>
+            <div class="export-progress" id="range-export-progress" hidden>
+              <div><span class="progress-label" role="status"></span><strong class="progress-percent" hidden></strong></div>
+              <progress max="100" aria-label="Подготовка MP4"></progress>
+            </div>
+            <div id="export-result" class="export-result" hidden>
+              <div class="export-feedback">
+                <p id="export-message" role="status"></p>
+                <button class="button subtle close-result" id="close-export" type="button"
+                  aria-label="Закрыть результат выгрузки" title="Закрыть"><span aria-hidden="true">×</span></button>
+              </div>
+              <a class="button primary" id="download" href="/" download hidden>Скачать MP4</a>
+            </div>
+          </form>
+        </details>
+      </div>
+    </div>
+  </main>
+  <dialog class="schedule-dialog archive-setup" id="archive-setup" aria-labelledby="archive-setup-title">
+    <div class="schedule-heading">
+      <h2 id="archive-setup-title">Настройка архива</h2>
+    </div>
+    <form class="schedule-form" id="archive-setup-form">
+      <fieldset id="archive-setup-fields">
+        <div class="folder-setting">
+          <label for="archive-setup-folder">Папка для записи</label>
+          <div class="folder-controls">
+            <input id="archive-setup-folder" type="text" required spellcheck="false"
+              aria-describedby="archive-setup-folder-hint" autofocus>
+            <button class="button subtle" id="archive-setup-browse" type="button">Выбрать…</button>
+          </div>
+          <p class="help" id="archive-setup-folder-hint">По умолчанию — подпапка «Записи»</p>
+        </div>
+        <label>Размер архива, ГБ
+          <input id="archive-setup-limit" type="number" min="0.01" max="100000" step="any"
+            aria-describedby="archive-setup-limit-hint" required>
+        </label>
+        <p class="help archive-setup-limit-hint" id="archive-setup-limit-hint"></p>
+        <fieldset class="setup-length">
+          <legend>Длительность одного файла</legend>
+          <div class="schedule-modes">
+            <label><input type="radio" name="archive-setup-minutes" value="1" checked>1 мин <small>По умолчанию</small></label>
+            <label><input type="radio" name="archive-setup-minutes" value="3">3 мин</label>
+            <label><input type="radio" name="archive-setup-minutes" value="5">5 мин</label>
+          </div>
+        </fieldset>
+      </fieldset>
+      <p class="range-error" id="archive-setup-error" role="alert" hidden></p>
+      <div class="schedule-actions">
+        <button class="button subtle" id="archive-setup-later" type="button">Позже</button>
+        <button class="button primary" id="archive-setup-save" type="submit">Сохранить и продолжить</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="schedule-dialog" id="schedule-dialog" aria-labelledby="schedule-title">
+    <div class="schedule-heading">
+      <h2 id="schedule-title">Запись по расписанию</h2>
+      <button id="schedule-close" class="button subtle close-result" type="button" aria-label="Закрыть расписание">×</button>
+    </div>
+    <form id="schedule-form" class="schedule-form">
+      <fieldset id="schedule-fields">
+        <fieldset class="schedule-start">
+          <legend>Начало</legend>
+          <div class="schedule-modes">
+            <label><input type="radio" name="schedule-start-mode" value="now" checked>Сейчас</label>
+            <label><input type="radio" name="schedule-start-mode" value="later">Дата и время</label>
+          </div>
+          <div class="range-pair" id="schedule-start-fields" hidden>
+            <label>Дата начала<input type="date" id="schedule-start-date"></label>
+            <label>Время начала<input type="text" id="schedule-start-time" autocomplete="off" maxlength="8" placeholder="ЧЧ:ММ"></label>
+          </div>
+        </fieldset>
+        <fieldset class="schedule-length">
+          <legend>Длительность</legend>
+          <div class="schedule-hours" id="schedule-hours">
+            <button type="button" class="button subtle" data-hours="1" aria-pressed="true">1 ч</button>
+            <button type="button" class="button subtle" data-hours="2" aria-pressed="false">2 ч</button>
+            <button type="button" class="button subtle" data-hours="3" aria-pressed="false">3 ч</button>
+            <button type="button" class="button subtle" data-hours="4" aria-pressed="false">4 ч</button>
+            <button type="button" class="button subtle" data-hours="5" aria-pressed="false">5 ч</button>
+            <button type="button" class="button subtle" data-hours="6" aria-pressed="false">6 ч</button>
+            <button type="button" class="button subtle" data-hours="7" aria-pressed="false">7 ч</button>
+            <button type="button" class="button subtle" data-hours="8" aria-pressed="false">8 ч</button>
+          </div>
+        </fieldset>
+        <fieldset class="schedule-end">
+          <legend>Окончание <span class="quiet">по Москве</span></legend>
+          <div class="range-pair">
+            <label>Дата окончания<input type="date" id="schedule-end-date"></label>
+            <label>Время окончания<input type="text" id="schedule-end-time" autocomplete="off" maxlength="8" placeholder="ЧЧ:ММ"></label>
+          </div>
+        </fieldset>
+        <div class="schedule-target">
+          <label>Название отдельной папки
+            <input id="schedule-folder-name" type="text" maxlength="100" placeholder="Автоматически по времени начала" spellcheck="false" aria-describedby="schedule-resolved">
+          </label>
+          <p class="schedule-path" id="schedule-resolved" hidden></p>
+        </div>
+      </fieldset>
+      <section class="schedule-estimate" aria-labelledby="schedule-estimate-title">
+        <div class="schedule-estimate-heading">
+          <h3 id="schedule-estimate-title">Примерный объём</h3>
+          <strong id="schedule-total">—</strong>
+        </div>
+        <dl class="schedule-metrics">
+          <div><dt>С запасом 5%</dt><dd id="schedule-required">—</dd></div>
+          <div><dt>Свободно на диске</dt><dd id="schedule-free">—</dd></div>
+        </dl>
+        <p class="help" id="schedule-file-size" hidden></p>
+      </section>
+      <p class="help" id="schedule-takeover" hidden>Когда наступит время запуска, текущая запись завершится и начнётся новый сеанс по расписанию.</p>
+      <div class="schedule-footer">
+        <p class="range-error" id="schedule-feedback" role="status" hidden></p>
+        <div class="schedule-actions">
+          <button id="schedule-measure" type="button" class="button subtle" hidden>Измерить расход</button>
+          <button id="schedule-submit" type="submit" class="button primary" aria-describedby="schedule-feedback" disabled>Начать запись</button>
+        </div>
+      </div>
+    </form>
+    <section id="schedule-result" class="schedule-result" hidden>
+      <div class="schedule-estimate">
+        <div class="schedule-estimate-heading">
+          <h3 id="schedule-phase" role="status"></h3>
+          <strong id="schedule-result-size"></strong>
+        </div>
+        <dl class="schedule-metrics">
+          <div><dt>Начало по Москве</dt><dd id="schedule-result-start"></dd></div>
+          <div><dt>Конец по Москве</dt><dd id="schedule-result-end"></dd></div>
+        </dl>
+        <p class="help schedule-path" id="schedule-result-folder"></p>
+      </div>
+      <p class="help" id="schedule-result-message" role="status"></p>
+      <div class="schedule-actions">
+        <button id="schedule-cancel" type="button" class="button subtle">Отменить расписание</button>
+        <button id="schedule-new" type="button" class="button primary" hidden>Новая запись</button>
+      </div>
+    </section>
+  </dialog>
+</body>
+</html>
