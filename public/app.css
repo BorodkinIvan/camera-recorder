@@ -79,13 +79,18 @@ body:has(.camera.expanded) { overflow: hidden; }
 body.compact-view { min-width: 0; overflow: hidden; }
 .compact-view :is(.topbar, #notice, .layout > .column:last-child, .camera-heading, .playback-timeline, .region-frame) { display: none; }
 .compact-view .camera {
+  --compact-control-size: 24px;
   position: fixed; inset: 0; display: flex; flex-direction: column; border: 0; border-radius: 0;
 }
 .compact-view .camera :is(.view, .archive-player) { flex: 1; min-height: 0; }
 .compact-view .camera .view { aspect-ratio: auto; }
-.compact-restore { position: absolute; z-index: 3; right: 32px; bottom: 10px; }
+.compact-restore.button {
+  position: absolute; z-index: 3; right: calc(var(--compact-control-size) + 8px); bottom: 4px;
+  height: var(--compact-control-size); min-height: 0; padding: 2px 8px; font-size: 11px;
+}
 .compact-resize {
-  position: absolute; z-index: 3; right: 4px; bottom: 4px; width: 24px; height: 24px;
+  position: absolute; z-index: 3; right: 4px; bottom: 4px;
+  width: var(--compact-control-size); height: var(--compact-control-size);
   display: grid; place-items: center; padding: 0; border: 1px solid #485b70; border-radius: 6px;
   background: #202b39; color: #eef4fa; cursor: nwse-resize; touch-action: none;
 }
