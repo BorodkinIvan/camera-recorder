@@ -1,79 +1,60 @@
 Unicode true
 RequestExecutionLevel user
-Name "Camera Recorder"
+Name "Видеорегистратор"
 OutFile "${SETUP_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\Camera Recorder"
 InstallDirRegKey HKCU "Software\Camera Recorder" "InstallLocation"
 ShowInstDetails show
-VIProductVersion "${VERSION}.0"
-VIAddVersionKey "ProductName" "Camera Recorder"
-VIAddVersionKey "FileDescription" "Camera Recorder Web Setup"
-VIAddVersionKey "FileVersion" "${VERSION}"
-VIAddVersionKey "ProductVersion" "${VERSION}"
-VIAddVersionKey "LegalCopyright" "Camera Recorder"
 
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
 !include "WinVer.nsh"
 !include "x64.nsh"
 !addplugindir /x86-unicode "${PLUGINS}"
-
-!define MUI_ICON "..\desktop\icons\app.ico"
-!define MUI_UNICON "..\desktop\icons\app.ico"
-!define MUI_FINISHPAGE_RUN "$INSTDIR\CameraRecorder.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "Open Camera Recorder"
-!define MUI_ABORTWARNING
-!insertmacro MUI_PAGE_WELCOME
-!insertmacro MUI_PAGE_DIRECTORY
-!insertmacro MUI_PAGE_INSTFILES
-!insertmacro MUI_PAGE_FINISH
-!insertmacro MUI_UNPAGE_CONFIRM
-!insertmacro MUI_UNPAGE_INSTFILES
-!insertmacro MUI_LANGUAGE "English"
 
 Var BuildUrl
 Var BuildHash
 Var MediaUrl
 Var MediaHash
 Var MediaDir
+Var InstallKiB
+Var TemporaryKiB
+Var TemporaryMiB
 
-Function .onInit
-  ${IfNot} ${IsNativeAMD64}
-    MessageBox MB_OK|MB_ICONSTOP "Camera Recorder requires 64-bit Windows on an x64 processor."
-    SetErrorLevel 1
-    Abort
-  ${EndIf}
-  ${IfNot} ${AtLeastWin7}
-    Goto unsupported
-  ${EndIf}
-  ${If} ${IsWin7}
-  ${AndIfNot} ${AtLeastServicePack} 1
-unsupported:
-    MessageBox MB_OK|MB_ICONSTOP "Windows 7 Service Pack 1 or later is required."
-    SetErrorLevel 1
-    Abort
-  ${EndIf}
-  ${If} ${AtLeastWin10}
-    StrCpy $BuildUrl "${MODERN_URL}"
-    StrCpy $BuildHash "${MODERN_HASH}"
-    StrCpy $MediaUrl "${MODERN_MEDIA_URL}"
-    StrCpy $MediaHash "${MODERN_MEDIA_HASH}"
-    StrCpy $MediaDir "${MODERN_MEDIA_DIR}"
-  ${Else}
-    StrCpy $BuildUrl "${LEGACY_URL}"
-    StrCpy $BuildHash "${LEGACY_HASH}"
-    StrCpy $MediaUrl "${LEGACY_MEDIA_URL}"
-    StrCpy $MediaHash "${LEGACY_MEDIA_HASH}"
-    StrCpy $MediaDir "${LEGACY_MEDIA_DIR}"
-  ${EndIf}
-FunctionEnd
+!define MUI_ICON "..\desktop\icons\app.ico"
+!define MUI_UNICON "..\desktop\icons\app.ico"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\CameraRecorder.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "Запустить видеорегистратор"
+!define MUI_ABORTWARNING
+!insertmacro MUI_PAGE_WELCOME
+!define MUI_DIRECTORYPAGE_TEXT_TOP "Выберите папку для установки. Для скачивания и распаковки понадобится ещё около $TemporaryMiB МБ во временной папке Windows."
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE CheckDiskSpace
+!insertmacro MUI_PAGE_DIRECTORY
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "Russian"
+
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey /LANG=${LANG_RUSSIAN} "ProductName" "Видеорегистратор"
+VIAddVersionKey /LANG=${LANG_RUSSIAN} "FileDescription" "Установщик видеорегистратора"
+VIAddVersionKey /LANG=${LANG_RUSSIAN} "FileVersion" "${VERSION}"
+VIAddVersionKey /LANG=${LANG_RUSSIAN} "ProductVersion" "${VERSION}"
+VIAddVersionKey /LANG=${LANG_RUSSIAN} "LegalCopyright" "Camera Recorder"
 
 !macro DownloadArchive URL HASH FILE LABEL
-  DetailPrint "Downloading ${LABEL}..."
-  INetC::get /USERAGENT "CameraRecorder-Setup" /CAPTION "Downloading ${LABEL}" "${URL}" "${FILE}" /END
+  DetailPrint "Скачивание: ${LABEL}…"
+  INetC::get /USERAGENT "CameraRecorder-Setup" /CAPTION "Скачивание: ${LABEL}" /CANCELTEXT "Отмена" \
+    /TRANSLATE "Скачивание: %s" "Подключение…" "с" "мин" "ч" "" \
+    "%d КБ (%d%%) из %d КБ, %d.%01d КБ/с" " (осталось %d %s%s)" "${URL}" "${FILE}" /END
   Pop $0
+  ${If} $0 == "Cancelled"
+    Abort
+  ${EndIf}
   ${If} $0 != "OK"
-    MessageBox MB_OK|MB_ICONSTOP "Could not download ${LABEL} ($0). Check your internet connection. On Windows 7, enable TLS 1.2 and install current trusted root certificates."
+    MessageBox MB_OK|MB_ICONSTOP "Не удалось скачать ${LABEL}. Проверьте подключение к интернету. Для Windows 7 нужны TLS 1.2 и актуальные корневые сертификаты."
     SetErrorLevel 1
     Abort
   ${EndIf}
@@ -82,23 +63,26 @@ FunctionEnd
   StdUtils::HashFile /NOUNLOAD
   Pop $0
   ${If} $0 != "${HASH}"
-    MessageBox MB_OK|MB_ICONSTOP "The ${LABEL} download failed its SHA-256 integrity check. Try downloading the installer again."
+    MessageBox MB_OK|MB_ICONSTOP "Контрольная сумма SHA-256 файла ${LABEL} не совпала. Скачайте установщик заново."
     SetErrorLevel 1
     Abort
   ${EndIf}
 !macroend
 
-Section "Camera Recorder"
+Section "Видеорегистратор" RecorderSection
   IfFileExists "$INSTDIR\CameraRecorder.exe" 0 download
   ClearErrors
   FileOpen $0 "$INSTDIR\CameraRecorder.exe" a
   IfErrors locked
   FileClose $0
 download:
+  Call CheckDiskSpace
   InitPluginsDir
-  !insertmacro DownloadArchive "$BuildUrl" "$BuildHash" "$PLUGINSDIR\app.7z" "Camera Recorder"
+  !insertmacro DownloadArchive "$BuildUrl" "$BuildHash" "$PLUGINSDIR\app.7z" "Видеорегистратор"
   !insertmacro DownloadArchive "$MediaUrl" "$MediaHash" "$PLUGINSDIR\ffmpeg.7z" "FFmpeg"
 
+  DetailPrint "Распаковка файлов…"
+  SetDetailsPrint none
   SetOutPath "$PLUGINSDIR\app"
   Nsis7z::Extract "$PLUGINSDIR\app.7z"
   IfFileExists "$PLUGINSDIR\app\CameraRecorder.exe" 0 failed
@@ -109,6 +93,7 @@ appExtracted:
   Nsis7z::Extract "$PLUGINSDIR\ffmpeg.7z"
   IfFileExists "$PLUGINSDIR\media\$MediaDir\bin\ffmpeg.exe" 0 failed
   IfFileExists "$PLUGINSDIR\media\$MediaDir\bin\ffprobe.exe" 0 failed
+  SetDetailsPrint both
 
   ClearErrors
   SetOutPath "$INSTDIR"
@@ -124,22 +109,128 @@ appExtracted:
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Camera Recorder.lnk" "$INSTDIR\CameraRecorder.exe"
   WriteRegStr HKCU "Software\Camera Recorder" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CameraRecorder" "DisplayName" "Camera Recorder"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CameraRecorder" "DisplayName" "Видеорегистратор"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CameraRecorder" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CameraRecorder" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CameraRecorder" "DisplayIcon" "$INSTDIR\CameraRecorder.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CameraRecorder" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
   Goto done
 locked:
-  MessageBox MB_OK|MB_ICONSTOP "Exit Camera Recorder from the system tray, then run Setup again."
+  MessageBox MB_OK|MB_ICONSTOP "Выйдите из видеорегистратора через меню значка в трее и запустите установщик снова."
   SetErrorLevel 1
   Abort
 failed:
-  MessageBox MB_OK|MB_ICONSTOP "Could not install Camera Recorder. Check available disk space and folder permissions."
+  MessageBox MB_OK|MB_ICONSTOP "Не удалось установить видеорегистратор. Проверьте свободное место и права доступа к папке установки."
   SetErrorLevel 1
   Abort
 done:
 SectionEnd
+
+Function .onInit
+  ${IfNot} ${IsNativeAMD64}
+    MessageBox MB_OK|MB_ICONSTOP "Требуется 64-разрядная Windows на процессоре x64."
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+  ${IfNot} ${AtLeastWin7}
+    Goto unsupported
+  ${EndIf}
+  ${If} ${IsWin7}
+  ${AndIfNot} ${AtLeastServicePack} 1
+unsupported:
+    MessageBox MB_OK|MB_ICONSTOP "Требуется Windows 7 с пакетом обновления SP1 или более новая версия Windows."
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+  ${If} ${AtLeastWin10}
+    StrCpy $BuildUrl "${MODERN_URL}"
+    StrCpy $BuildHash "${MODERN_HASH}"
+    StrCpy $MediaUrl "${MODERN_MEDIA_URL}"
+    StrCpy $MediaHash "${MODERN_MEDIA_HASH}"
+    StrCpy $MediaDir "${MODERN_MEDIA_DIR}"
+    StrCpy $InstallKiB ${MODERN_INSTALL_KIB}
+    StrCpy $TemporaryKiB ${MODERN_TEMP_KIB}
+  ${Else}
+    StrCpy $BuildUrl "${LEGACY_URL}"
+    StrCpy $BuildHash "${LEGACY_HASH}"
+    StrCpy $MediaUrl "${LEGACY_MEDIA_URL}"
+    StrCpy $MediaHash "${LEGACY_MEDIA_HASH}"
+    StrCpy $MediaDir "${LEGACY_MEDIA_DIR}"
+    StrCpy $InstallKiB ${LEGACY_INSTALL_KIB}
+    StrCpy $TemporaryKiB ${LEGACY_TEMP_KIB}
+  ${EndIf}
+  SectionSetSize ${RecorderSection} $InstallKiB
+  IntOp $TemporaryMiB $TemporaryKiB / 1024
+FunctionEnd
+
+; Input: directory in $0. Outputs: volume path in $1, free bytes in $2, success in $3.
+Function ReadDiskSpace
+  ${Do}
+    System::Call 'kernel32::GetFileAttributesW(w r0) i.r3'
+    IntOp $4 $3 & 0x10
+    ${If} $3 != -1
+    ${AndIf} $4 <> 0
+      ${ExitDo}
+    ${EndIf}
+    ${GetParent} "$0" $4
+    ${If} $4 == ""
+    ${OrIf} $4 == $0
+      StrCpy $3 0
+      Return
+    ${EndIf}
+    GetFullPathName $0 "$4\"
+  ${Loop}
+  System::Call 'kernel32::GetVolumePathNameW(w r0, w.r1, i ${NSIS_MAX_STRLEN}) i.r3'
+  ${If} $3 <> 0
+    System::Call 'kernel32::GetDiskFreeSpaceExW(w r0, *l.r2, p 0, p 0) i.r3'
+  ${EndIf}
+FunctionEnd
+
+Function CheckDiskSpace
+  StrCpy $0 "$INSTDIR"
+  Call ReadDiskSpace
+  ${If} $3 == 0
+    Goto unknownDisk
+  ${EndIf}
+  StrCpy $R0 $1
+  StrCpy $R1 $2
+  StrCpy $0 "$TEMP"
+  Call ReadDiskSpace
+  ${If} $3 == 0
+    Goto unknownDisk
+  ${EndIf}
+
+  System::Int64Op $TemporaryKiB * 1024
+  Pop $4
+  System::Int64Op $2 < $4
+  Pop $5
+  ${If} $5 <> 0
+    MessageBox MB_OK|MB_ICONSTOP "Во временной папке Windows недостаточно места для скачивания и распаковки. Требуется около $TemporaryMiB МБ."
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+
+  StrCpy $4 $InstallKiB
+  ${If} $1 == $R0
+    IntOp $4 $4 + $TemporaryKiB
+  ${EndIf}
+  System::Int64Op $4 * 1024
+  Pop $5
+  System::Int64Op $R1 < $5
+  Pop $5
+  ${If} $5 <> 0
+    IntOp $4 $4 / 1024
+    MessageBox MB_OK|MB_ICONSTOP "На выбранном диске недостаточно места. Требуется около $4 МБ с учётом временных файлов, если они находятся на этом же диске."
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+  SetErrorLevel 0
+  Return
+unknownDisk:
+  MessageBox MB_OK|MB_ICONSTOP "Не удалось определить свободное место в папке установки или во временной папке Windows."
+  SetErrorLevel 1
+  Abort
+FunctionEnd
 
 Section "Uninstall"
   IfFileExists "$INSTDIR\CameraRecorder.exe" 0 remove
@@ -157,7 +248,7 @@ remove:
   RMDir "$INSTDIR"
   Goto uninstallDone
 uninstallLocked:
-  MessageBox MB_OK|MB_ICONSTOP "Exit Camera Recorder from the system tray, then run the uninstaller again."
+  MessageBox MB_OK|MB_ICONSTOP "Выйдите из видеорегистратора через меню значка в трее и запустите удаление снова."
   SetErrorLevel 1
   Abort
 uninstallDone:

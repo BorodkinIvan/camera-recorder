@@ -89,17 +89,40 @@ async function nsisTools() {
 }
 
 async function runtimeFiles(folder, relative = '') {
+  let bytes = 0;
   for (const entry of await readdir(folder, { withFileTypes: true })) {
     const target = `${relative}${entry.name}`;
     if (entry.isDirectory()) {
       releaseFolders.add(target);
-      await runtimeFiles(path.join(folder, entry.name), `${target}\\`);
+      bytes += await runtimeFiles(path.join(folder, entry.name), `${target}\\`);
     } else if (entry.isFile()) {
       releaseFiles.add(target);
+      bytes += (await stat(path.join(folder, entry.name))).size;
     } else {
       throw new Error(`Unexpected item in Windows bundle: ${target}`);
     }
   }
+  return bytes;
+}
+
+async function mediaSizes(url, name, hash) {
+  const file = await checkedDownload(url, path.join(cache, `${name}.7z`), hash);
+  const result = spawnSync(sevenZip, ['l', '-slt', '-ba', file], { encoding: 'utf8', windowsHide: true });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`Could not read the FFmpeg archive: ${name}`);
+
+  const sizes = new Map();
+  for (const entry of result.stdout.split(/\r?\n\r?\n/)) {
+    const member = /^Path = ([^\r\n]+)$/m.exec(entry)?.[1]?.replaceAll('/', '\\');
+    const size = /^Size = (\d+)$/m.exec(entry)?.[1];
+    if (member && size !== undefined) sizes.set(member, Number(size));
+  }
+  const installed = ['LICENSE', 'bin\\ffmpeg.exe', 'bin\\ffprobe.exe'].map(member => sizes.get(`${name}\\${member}`));
+  if (installed.some(size => !size)) throw new Error(`The FFmpeg archive is missing installed files: ${name}`);
+  return {
+    installed: installed.reduce((sum, size) => sum + size, 0),
+    temporary: (await stat(file)).size + [...sizes.values()].reduce((sum, size) => sum + size, 0),
+  };
 }
 
 const [electronZips, [nsis, nsisPlugins]] = await Promise.all([
@@ -127,7 +150,7 @@ for (const [index, variant] of variants.entries()) {
   const archive = path.join(output, payload);
   await rm(archive, { force: true });
   run(sevenZip, ['a', '-t7z', '-m0=LZMA2', '-mx=5', '-mmt=2', archive, '.\\*'], unpacked);
-  await runtimeFiles(unpacked);
+  const runtimeBytes = await runtimeFiles(unpacked);
 
   const prefix = variant.id.toUpperCase();
   const mediaDir = `ffmpeg-${variant.mediaVersion}-essentials_build`;
@@ -136,6 +159,12 @@ for (const [index, variant] of variants.entries()) {
   defines[`${prefix}_MEDIA_DIR`] = mediaDir;
   defines[`${prefix}_MEDIA_URL`] = `https://github.com/GyanD/codexffmpeg/releases/download/${variant.mediaVersion}/${mediaDir}.7z`;
   defines[`${prefix}_MEDIA_HASH`] = variant.mediaHash;
+  const media = await mediaSizes(defines[`${prefix}_MEDIA_URL`], mediaDir, variant.mediaHash);
+  // Round each volume allowance up to MiB and leave room for filesystem and installer overhead.
+  const overheadMiB = 8;
+  const sizeInKiB = bytes => (Math.ceil(bytes / 2 ** 20) + overheadMiB) * 1024;
+  defines[`${prefix}_INSTALL_KIB`] = sizeInKiB(runtimeBytes + media.installed);
+  defines[`${prefix}_TEMP_KIB`] = sizeInKiB(runtimeBytes + (await stat(archive)).size + media.temporary);
 }
 
 for (const file of ['ffmpeg.exe', 'ffprobe.exe', 'LICENSE']) releaseFiles.add(`resources\\ffmpeg\\${file}`);
@@ -148,7 +177,7 @@ await writeFile(removal, [
 defines.REMOVE_RUNTIME = removal;
 
 run(path.join(nsis, 'Bin', 'makensis.exe'), [
-  ...Object.entries(defines).map(([name, value]) => `/D${name}=${value}`), 'setup.nsi',
+  '/INPUTCHARSET', 'UTF8', ...Object.entries(defines).map(([name, value]) => `/D${name}=${value}`), 'setup.nsi',
 ], path.join(root, 'build'));
 
 const files = ['CameraRecorder-Setup.exe', ...variants.map(variant => `CameraRecorder-${variant.label}-x64.7z`)];
