@@ -60,12 +60,26 @@ const cameraPanel = byId('preview').closest('.camera');
 const fullscreenButton = byId('fullscreen-button');
 const compactButton = byId('compact-button');
 const compactRestore = byId('compact-restore');
+const compactResize = byId('compact-resize');
+const updateButton = byId('app-update');
 let changingCompactView = false;
 const archivePlayer = createArchivePlayer({ api, exportRange, formatVideoDuration, formatSize, renderExportProgress });
 const setupDialog = byId('archive-setup');
 const setupForm = byId('archive-setup-form');
 const setupFolder = byId('archive-setup-folder');
 const setupLimit = byId('archive-setup-limit');
+
+if (window.cameraDesktop?.availableUpdate) {
+  const showUpdate = version => {
+    updateButton.hidden = !version;
+    updateButton.title = version ? `Доступна версия ${version}` : '';
+  };
+  window.cameraDesktop.onUpdateAvailable(showUpdate);
+  void window.cameraDesktop.availableUpdate().then(showUpdate).catch(() => {});
+  updateButton.addEventListener('click', () => {
+    void window.cameraDesktop.openUpdate().catch(error => setNotice(error.message, true));
+  });
+}
 
 try { dismissedExport = localStorage.getItem(dismissedExportKey); }
 catch { /* The browser may have disabled local storage. */ }
@@ -214,7 +228,7 @@ function renderRecordingQuality() {
 function render(next) {
   const firstRender = !state;
   state = next;
-  const version = byId('settings-version');
+  const version = byId('app-version');
   version.hidden = !state.version;
   version.textContent = state.version ? `Версия ${state.version}` : '';
   if (firstRender) {
@@ -434,7 +448,10 @@ byId('archive-mode').addEventListener('click', () => {
 
 function updateFullscreenButton() {
   const expanded = document.fullscreenElement === cameraPanel || cameraPanel.classList.contains('expanded');
-  fullscreenButton.textContent = expanded ? 'Выйти из полного экрана' : 'На весь экран';
+  const label = expanded ? 'Выйти из полного экрана' : 'На весь экран';
+  fullscreenButton.setAttribute('aria-label', label);
+  fullscreenButton.title = label;
+  fullscreenButton.dataset.expanded = String(expanded);
   compactButton.hidden = expanded || !window.cameraDesktop?.setCompactView;
 }
 
@@ -476,6 +493,7 @@ async function changeCompactView(enabled) {
     await window.cameraDesktop.setCompactView(enabled, aspectRatio);
     document.body.classList.toggle('compact-view', enabled);
     compactRestore.hidden = !enabled;
+    compactResize.hidden = !enabled;
     (enabled ? compactRestore : compactButton).focus();
   } catch (error) {
     setNotice(error.message, true);
@@ -486,6 +504,26 @@ async function changeCompactView(enabled) {
 
 compactButton.addEventListener('click', () => changeCompactView(true));
 compactRestore.addEventListener('click', () => changeCompactView(false));
+let compactDrag;
+compactResize.addEventListener('pointerdown', event => {
+  if (event.button !== 0 || !event.isPrimary) return;
+  compactDrag = { x: event.screenX, y: event.screenY, width: innerWidth, ratio: innerWidth / innerHeight };
+  compactResize.setPointerCapture(event.pointerId);
+});
+compactResize.addEventListener('pointermove', event => {
+  if (!compactDrag || !event.isPrimary) return;
+  const { x, y, width, ratio } = compactDrag;
+  const dx = event.screenX - x;
+  const dy = (event.screenY - y) * ratio;
+  window.cameraDesktop.resizeCompactView(width + (Math.abs(dx) >= Math.abs(dy) ? dx : dy));
+});
+compactResize.addEventListener('lostpointercapture', () => { compactDrag = undefined; });
+compactResize.addEventListener('keydown', event => {
+  const steps = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 };
+  if (!steps[event.key]) return;
+  event.preventDefault();
+  window.cameraDesktop.resizeCompactView(innerWidth + steps[event.key] * 40);
+});
 updateFullscreenButton();
 document.addEventListener('fullscreenchange', updateFullscreenButton);
 document.addEventListener('keydown', event => {

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Tray, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, Tray, shell } = require('electron');
 const { existsSync, mkdirSync } = require('node:fs');
 const path = require('node:path');
 const { installerUpdate } = require('./updates.cjs');
@@ -24,12 +24,15 @@ let exiting = false;
 let canQuit = false;
 let confirmingExit = false;
 let regularWindow = null;
+let availableUpdate = null;
+let updateCheck;
 
 function showWindow() {
   if (!window) return;
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
+  if (app.isPackaged && !demo && !exiting) void checkForUpdate();
 }
 
 function openWindow() {
@@ -66,16 +69,27 @@ function openWindow() {
   return window.loadURL(server.origin);
 }
 
+function resizeCompactView(requestedWidth) {
+  const { aspectRatio } = regularWindow;
+  const bounds = window.getBounds();
+  const [contentWidth, contentHeight] = window.getContentSize();
+  const { width, height } = screen.getDisplayMatching(bounds).workAreaSize;
+  const minimumWidth = Math.max(300, Math.ceil(160 * aspectRatio));
+  const maximumWidth = Math.min(width - (bounds.width - contentWidth),
+    Math.floor((height - (bounds.height - contentHeight)) * aspectRatio));
+  const nextWidth = Math.max(minimumWidth, Math.min(maximumWidth, Math.round(requestedWidth)));
+  window.setContentSize(nextWidth, Math.round(nextWidth / aspectRatio));
+}
+
 function setCompactView(enabled, aspectRatio) {
   if (enabled === Boolean(regularWindow)) return;
   if (enabled) {
-    regularWindow = { bounds: window.getNormalBounds(), maximized: window.isMaximized() };
+    regularWindow = { bounds: window.getNormalBounds(), maximized: window.isMaximized(), aspectRatio };
     if (regularWindow.maximized) window.unmaximize();
     window.setMaximizable(false);
     window.setMinimumSize(300, 160);
     window.setAspectRatio(aspectRatio);
-    const width = Math.max(300, Math.min(560, Math.round(400 * aspectRatio)));
-    window.setContentSize(width, Math.round(width / aspectRatio));
+    resizeCompactView(Math.min(560, 400 * aspectRatio));
     return;
   }
   const { bounds, maximized } = regularWindow;
@@ -166,12 +180,27 @@ async function start() {
     }
   }
   server = await import('../server.mjs');
+  ipcMain.handle('camera:available-update', event => {
+    if (event.sender === window?.webContents && event.senderFrame?.url === `${server.origin}/`) {
+      return availableUpdate?.version ?? null;
+    }
+    return null;
+  });
+  ipcMain.handle('camera:open-update', event => {
+    if (event.sender === window?.webContents && event.senderFrame?.url === `${server.origin}/`) {
+      return offerUpdate();
+    }
+  });
   ipcMain.handle('camera:set-compact-view', (event, enabled, aspectRatio) => {
     if (event.sender !== window?.webContents || event.senderFrame?.url !== `${server.origin}/`
       || typeof enabled !== 'boolean' || !Number.isFinite(aspectRatio) || aspectRatio < 0.5 || aspectRatio > 4) {
       throw new Error('Не удалось изменить размер окна видеорегистратора.');
     }
     setCompactView(enabled, aspectRatio);
+  });
+  ipcMain.on('camera:resize-compact-view', (event, width) => {
+    if (event.sender === window?.webContents && event.senderFrame?.url === `${server.origin}/`
+      && regularWindow && Number.isFinite(width)) resizeCompactView(width);
   });
   ipcMain.handle('camera:choose-recording-folder', async (event, currentPath) => {
     if (event.sender !== window?.webContents || event.senderFrame?.url !== `${server.origin}/`) {
@@ -197,11 +226,20 @@ async function start() {
   updateIndicators();
   timer = setInterval(updateIndicators, 750);
   await openWindow();
-  if (app.isPackaged && !demo) void offerUpdate().catch(() => {});
+}
+
+function checkForUpdate() {
+  if (updateCheck) return updateCheck;
+  updateCheck = installerUpdate(app.getVersion()).then(update => {
+    if (exiting || !window || window.isDestroyed()) return;
+    availableUpdate = update;
+    window.webContents.send('camera:update-available', update?.version ?? null);
+  }).catch(() => {}).finally(() => { updateCheck = undefined; });
+  return updateCheck;
 }
 
 async function offerUpdate() {
-  const update = await installerUpdate(app.getVersion());
+  const update = availableUpdate;
   if (!update || exiting || window.isDestroyed() || !window.isVisible()) return;
   const { response } = await dialog.showMessageBox(window, {
     type: 'info', title: name,

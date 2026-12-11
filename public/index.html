@@ -13,7 +13,11 @@
       <div class="brand">
         <span class="brand-icon" aria-hidden="true"><i></i></span>
         <div>
-          <h1>Видеорегистратор</h1>
+          <div class="brand-heading">
+            <h1>Видеорегистратор</h1>
+            <span class="brand-version" id="app-version" hidden></span>
+            <button type="button" class="button subtle brand-update" id="app-update" hidden>Обновить</button>
+          </div>
           <p class="brand-meta">
             <span class="camera-address"><strong id="camera-ip-label">IP камеры</strong> <span id="camera-label">не задан</span></span>
             <span class="record-quality" id="record-quality" hidden>
@@ -87,8 +91,12 @@
                 <span class="preview-open-label">Открыть поток</span>
                 <span class="preview-close-label">Закрыть поток</span>
               </button>
-              <button type="button" class="button subtle" id="compact-button" title="Оставить только окно просмотра" hidden>Минимизировать</button>
-              <button type="button" class="button subtle" id="fullscreen-button">На весь экран</button>
+              <button type="button" class="button subtle icon-button" id="compact-button" aria-label="Минимизировать" title="Минимизировать окно просмотра" hidden>
+                <span class="compact-icon" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="button subtle icon-button" id="fullscreen-button" aria-label="На весь экран" title="На весь экран">
+                <span class="fullscreen-icon" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+              </button>
             </div>
             <p class="help preview-feedback" id="preview-feedback" role="status" hidden></p>
           </div>
@@ -166,6 +174,7 @@
             </div>
           </div>
           <button type="button" class="button subtle compact-restore" id="compact-restore" title="Обычное окно (Esc)" hidden>Обычное окно</button>
+          <button type="button" class="compact-resize" id="compact-resize" aria-label="Изменить размер окна" title="Потяните за угол, чтобы изменить размер" hidden></button>
         </section>
       </div>
       <div class="column">
@@ -187,7 +196,6 @@
         <details class="panel panel-disclosure" id="settings-panel" aria-labelledby="settings-title">
           <summary class="heading">
             <h2 id="settings-title">Настройки видеорегистратора</h2>
-            <span class="quiet settings-version" id="settings-version" hidden></span>
           </summary>
           <form id="settings-form" class="panel-form">
             <div class="folder-setting">
