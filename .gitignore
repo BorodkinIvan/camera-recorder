@@ -1,0 +1,6 @@
+/state/
+/state-demo/
+/node_modules/
+/.build-cache/
+/build/ffmpeg/
+/dist/
