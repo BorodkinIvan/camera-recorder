@@ -21,6 +21,15 @@ Var MediaDir
 Var InstallKiB
 Var TemporaryKiB
 Var TemporaryMiB
+Var FullInstallKiB
+Var FullTemporaryKiB
+Var FastMode
+Var FastURL
+Var FastHash
+Var FastInstallKiB
+Var FastTemporaryKiB
+Var FastResult
+Var UpdateStage
 
 !define MUI_ICON "..\desktop\icons\app.ico"
 !define MUI_UNICON "..\desktop\icons\app.ico"
@@ -44,7 +53,16 @@ VIAddVersionKey /LANG=${LANG_RUSSIAN} "FileVersion" "${VERSION}"
 VIAddVersionKey /LANG=${LANG_RUSSIAN} "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=${LANG_RUSSIAN} "LegalCopyright" "Camera Recorder"
 
-!macro DownloadArchive URL HASH FILE LABEL
+!macro CheckHash FILE HASH FAILURE
+  IfFileExists "${FILE}" 0 ${FAILURE}
+  Push "SHA2-256"
+  Push "${FILE}"
+  StdUtils::HashFile /NOUNLOAD
+  Pop $0
+  StrCmp $0 "${HASH}" 0 ${FAILURE}
+!macroend
+
+!macro DownloadArchive URL HASH FILE LABEL FALLBACK
   DetailPrint "Скачивание: ${LABEL}…"
   INetC::get /USERAGENT "CameraRecorder-Setup" /CAPTION "Скачивание: ${LABEL}" /CANCELTEXT "Отмена" \
     /TRANSLATE "Скачивание: %s" "Подключение…" "с" "мин" "ч" "" \
@@ -54,6 +72,9 @@ VIAddVersionKey /LANG=${LANG_RUSSIAN} "LegalCopyright" "Camera Recorder"
     Abort
   ${EndIf}
   ${If} $0 != "OK"
+    !if "${FALLBACK}" != ""
+      Goto ${FALLBACK}
+    !endif
     MessageBox MB_OK|MB_ICONSTOP "Не удалось скачать ${LABEL}. Проверьте подключение к интернету. Для Windows 7 нужны TLS 1.2 и актуальные корневые сертификаты."
     SetErrorLevel 1
     Abort
@@ -63,11 +84,16 @@ VIAddVersionKey /LANG=${LANG_RUSSIAN} "LegalCopyright" "Camera Recorder"
   StdUtils::HashFile /NOUNLOAD
   Pop $0
   ${If} $0 != "${HASH}"
+    !if "${FALLBACK}" != ""
+      Goto ${FALLBACK}
+    !endif
     MessageBox MB_OK|MB_ICONSTOP "Контрольная сумма SHA-256 файла ${LABEL} не совпала. Скачайте установщик заново."
     SetErrorLevel 1
     Abort
   ${EndIf}
 !macroend
+
+!include "fast-update.nsh"
 
 Section "Видеорегистратор" RecorderSection
   IfFileExists "$INSTDIR\CameraRecorder.exe" 0 download
@@ -76,10 +102,31 @@ Section "Видеорегистратор" RecorderSection
   IfErrors locked
   FileClose $0
 download:
-  Call CheckDiskSpace
+  IfSilent 0 packageSelected
+  Call SelectPackage
+packageSelected:
+  Call CheckSelectedDiskSpace
   InitPluginsDir
-  !insertmacro DownloadArchive "$BuildUrl" "$BuildHash" "$PLUGINSDIR\app.7z" "Видеорегистратор"
-  !insertmacro DownloadArchive "$MediaUrl" "$MediaHash" "$PLUGINSDIR\ffmpeg.7z" "FFmpeg"
+  ${If} $FastMode == 1
+    DetailPrint "Найдена совместимая установка. Скачиваем только изменения."
+    !insertmacro DownloadArchive "$FastURL" "$FastHash" "$PLUGINSDIR\update.7z" "Изменения" fastUnavailable
+    SetOutPath "$PLUGINSDIR\update"
+    Nsis7z::Extract "$PLUGINSDIR\update.7z"
+    ClearErrors
+    FileOpen $0 "$INSTDIR\CameraRecorder.exe" a
+    IfErrors locked
+    FileClose $0
+    Call ApplyFastUpdate
+    StrCmp $FastResult 1 finishInstallation
+    StrCmp $FastResult -1 rollbackFailed
+fastUnavailable:
+    DetailPrint "Небольшое обновление недоступно. Скачиваем полный комплект."
+    StrCpy $FastMode 0
+    Call SetPackageSize
+    Call CheckSelectedDiskSpace
+  ${EndIf}
+  !insertmacro DownloadArchive "$BuildUrl" "$BuildHash" "$PLUGINSDIR\app.7z" "Видеорегистратор" ""
+  !insertmacro DownloadArchive "$MediaUrl" "$MediaHash" "$PLUGINSDIR\ffmpeg.7z" "FFmpeg" ""
 
   DetailPrint "Распаковка файлов…"
   SetDetailsPrint none
@@ -105,6 +152,7 @@ appExtracted:
   CopyFiles /SILENT "$PLUGINSDIR\media\$MediaDir\LICENSE" "$OUTDIR"
   IfErrors failed
 
+finishInstallation:
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Camera Recorder.lnk" "$INSTDIR\CameraRecorder.exe"
@@ -119,6 +167,10 @@ locked:
   MessageBox MB_OK|MB_ICONSTOP "Выйдите из видеорегистратора через меню значка в трее и запустите установщик снова."
   SetErrorLevel 1
   Abort
+rollbackFailed:
+  MessageBox MB_OK|MB_ICONSTOP "Не удалось восстановить все файлы. Резервные копии сохранены здесь: $UpdateStage"
+  SetErrorLevel 1
+  Abort
 failed:
   MessageBox MB_OK|MB_ICONSTOP "Не удалось установить видеорегистратор. Проверьте свободное место и права доступа к папке установки."
   SetErrorLevel 1
@@ -127,6 +179,14 @@ done:
 SectionEnd
 
 Function .onInit
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\CameraRecorder.Setup") p.r0 ?e'
+  Pop $1
+  ${If} $0 == 0
+  ${OrIf} $1 == 183
+    MessageBox MB_OK|MB_ICONSTOP "Другой установщик видеорегистратора уже открыт."
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
   ${IfNot} ${IsNativeAMD64}
     MessageBox MB_OK|MB_ICONSTOP "Требуется 64-разрядная Windows на процессоре x64."
     SetErrorLevel 1
@@ -148,16 +208,27 @@ unsupported:
     StrCpy $MediaUrl "${MODERN_MEDIA_URL}"
     StrCpy $MediaHash "${MODERN_MEDIA_HASH}"
     StrCpy $MediaDir "${MODERN_MEDIA_DIR}"
-    StrCpy $InstallKiB ${MODERN_INSTALL_KIB}
-    StrCpy $TemporaryKiB ${MODERN_TEMP_KIB}
+    StrCpy $FullInstallKiB ${MODERN_INSTALL_KIB}
+    StrCpy $FullTemporaryKiB ${MODERN_TEMP_KIB}
   ${Else}
     StrCpy $BuildUrl "${LEGACY_URL}"
     StrCpy $BuildHash "${LEGACY_HASH}"
     StrCpy $MediaUrl "${LEGACY_MEDIA_URL}"
     StrCpy $MediaHash "${LEGACY_MEDIA_HASH}"
     StrCpy $MediaDir "${LEGACY_MEDIA_DIR}"
-    StrCpy $InstallKiB ${LEGACY_INSTALL_KIB}
-    StrCpy $TemporaryKiB ${LEGACY_TEMP_KIB}
+    StrCpy $FullInstallKiB ${LEGACY_INSTALL_KIB}
+    StrCpy $FullTemporaryKiB ${LEGACY_TEMP_KIB}
+  ${EndIf}
+  Call EstimatePackage
+FunctionEnd
+
+Function SetPackageSize
+  ${If} $FastMode == 1
+    StrCpy $InstallKiB $FastInstallKiB
+    StrCpy $TemporaryKiB $FastTemporaryKiB
+  ${Else}
+    StrCpy $InstallKiB $FullInstallKiB
+    StrCpy $TemporaryKiB $FullTemporaryKiB
   ${EndIf}
   SectionSetSize ${RecorderSection} $InstallKiB
   IntOp $TemporaryMiB $TemporaryKiB / 1024
@@ -187,6 +258,11 @@ Function ReadDiskSpace
 FunctionEnd
 
 Function CheckDiskSpace
+  Call SelectPackage
+  Call CheckSelectedDiskSpace
+FunctionEnd
+
+Function CheckSelectedDiskSpace
   StrCpy $0 "$INSTDIR"
   Call ReadDiskSpace
   ${If} $3 == 0

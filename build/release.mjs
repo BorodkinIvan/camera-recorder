@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { buildFastUpdate, readUpdateBase } from './fast-update.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(import.meta.url);
@@ -19,7 +20,8 @@ const staging = path.join(cache, `release-${version}`);
 const output = path.join(root, 'dist', `release-${version}`);
 await Promise.all([mkdir(staging, { recursive: true }), mkdir(output, { recursive: true })]);
 
-const releaseUrl = `https://github.com/BorodkinIvan/camera-recorder/releases/download/v${version}`;
+const releaseRoot = 'https://github.com/BorodkinIvan/camera-recorder/releases/download';
+const releaseUrl = `${releaseRoot}/v${version}`;
 const variants = [
   { id: 'modern', label: 'win10-win11', electron: metadata.devDependencies.electron, mediaVersion: '9.0.2',
     mediaHash: '4705843ccaaf54257c16ad90f3e952ece33c17df964ecf7bfdbb0f49c7171077' },
@@ -120,16 +122,19 @@ async function mediaSizes(url, name, hash) {
   const installed = ['LICENSE', 'bin\\ffmpeg.exe', 'bin\\ffprobe.exe'].map(member => sizes.get(`${name}\\${member}`));
   if (installed.some(size => !size)) throw new Error(`The FFmpeg archive is missing installed files: ${name}`);
   return {
+    file,
+    name,
     installed: installed.reduce((sum, size) => sum + size, 0),
     temporary: (await stat(file)).size + [...sizes.values()].reduce((sum, size) => sum + size, 0),
   };
 }
 
-const [electronZips, [nsis, nsisPlugins]] = await Promise.all([
-  Promise.all(variants.map(electronArchive)), nsisTools(),
+const [electronZips, [nsis, nsisPlugins], updateBase] = await Promise.all([
+  Promise.all(variants.map(electronArchive)), nsisTools(), readUpdateBase(version, releaseRoot),
 ]);
 const defines = { VERSION: version, SETUP_FILE: path.join(output, 'CameraRecorder-Setup.exe'),
   PLUGINS: path.join(nsisPlugins, 'plugins', 'x86-unicode') };
+const files = ['CameraRecorder-Setup.exe'];
 
 for (const [index, variant] of variants.entries()) {
   const bundle = path.join(staging, variant.id);
@@ -150,6 +155,7 @@ for (const [index, variant] of variants.entries()) {
   const archive = path.join(output, payload);
   await rm(archive, { force: true });
   run(sevenZip, ['a', '-t7z', '-m0=LZMA2', '-mx=5', '-mmt=2', archive, '.\\*'], unpacked);
+  files.push(payload);
   const runtimeBytes = await runtimeFiles(unpacked);
 
   const prefix = variant.id.toUpperCase();
@@ -165,6 +171,19 @@ for (const [index, variant] of variants.entries()) {
   const sizeInKiB = bytes => (Math.ceil(bytes / 2 ** 20) + overheadMiB) * 1024;
   defines[`${prefix}_INSTALL_KIB`] = sizeInKiB(runtimeBytes + media.installed);
   defines[`${prefix}_TEMP_KIB`] = sizeInKiB(runtimeBytes + (await stat(archive)).size + media.temporary);
+
+  if (updateBase) {
+    const fast = await buildFastUpdate({ base: updateBase, payload, variant, unpacked, media, staging, output,
+      releaseUrl, sevenZip, run, sha256, checkedDownload }).catch(error => {
+      console.warn(`No fast update for ${variant.label}: ${error.message}`);
+      return null;
+    });
+    if (fast) {
+      defines.FAST_BASE = updateBase.version;
+      defines[`${prefix}_FAST_INCLUDE`] = fast.instructions;
+      files.push(fast.name);
+    }
+  }
 }
 
 for (const file of ['ffmpeg.exe', 'ffprobe.exe', 'LICENSE']) releaseFiles.add(`resources\\ffmpeg\\${file}`);
@@ -180,6 +199,5 @@ run(path.join(nsis, 'Bin', 'makensis.exe'), [
   '/INPUTCHARSET', 'UTF8', ...Object.entries(defines).map(([name, value]) => `/D${name}=${value}`), 'setup.nsi',
 ], path.join(root, 'build'));
 
-const files = ['CameraRecorder-Setup.exe', ...variants.map(variant => `CameraRecorder-${variant.label}-x64.7z`)];
 const checksums = await Promise.all(files.map(async file => `${await sha256(path.join(output, file))}  ${file}`));
 await writeFile(path.join(output, 'SHA256SUMS.txt'), `${checksums.join('\n')}\n`);
