@@ -87,6 +87,7 @@
                 <span class="preview-open-label">Открыть поток</span>
                 <span class="preview-close-label">Закрыть поток</span>
               </button>
+              <button type="button" class="button subtle" id="compact-button" title="Оставить только окно просмотра" hidden>Минимизировать</button>
               <button type="button" class="button subtle" id="fullscreen-button">На весь экран</button>
             </div>
             <p class="help preview-feedback" id="preview-feedback" role="status" hidden></p>
@@ -164,6 +165,7 @@
               <p class="help" id="archive-export-status" role="status" hidden></p>
             </div>
           </div>
+          <button type="button" class="button subtle compact-restore" id="compact-restore" title="Обычное окно (Esc)" hidden>Обычное окно</button>
         </section>
       </div>
       <div class="column">
@@ -183,7 +185,10 @@
           </div>
         </section>
         <details class="panel panel-disclosure" id="settings-panel" aria-labelledby="settings-title">
-          <summary class="heading"><h2 id="settings-title">Настройки видеорегистратора</h2></summary>
+          <summary class="heading">
+            <h2 id="settings-title">Настройки видеорегистратора</h2>
+            <span class="quiet settings-version" id="settings-version" hidden></span>
+          </summary>
           <form id="settings-form" class="panel-form">
             <div class="folder-setting">
               <label for="folder">Папка для записи</label>
@@ -217,7 +222,6 @@
                       <input id="password" type="password" autocomplete="off" placeholder="Введите пароль">
                     </label>
                   </div>
-                  <p class="help">После перезапуска приложения пароль вводится заново.</p>
                 </div>
               </details>
             </fieldset>

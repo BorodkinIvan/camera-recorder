@@ -11,6 +11,7 @@ import { archivePath, exportMp4, inventory, newSession, playbackMp4, rotate, seg
 import { belongsToPlan, defaultPlanFolder, freeDiskBytes, hourMs, hoursRate, openPlan, planDestination, planEstimate, planRange, readPlan, writePlan } from './schedule.mjs';
 
 const project = path.dirname(fileURLToPath(import.meta.url));
+const { version } = JSON.parse(await fs.readFile(path.join(project, 'package.json'), 'utf8'));
 const args = process.argv.slice(process.versions.electron && !process.defaultApp ? 1 : 2);
 const demo = args.includes('--demo');
 const port = Number(process.env.CAMERA_PORT || (demo ? 8766 : 8765));
@@ -479,7 +480,7 @@ export function status() {
   const currentQuality = Boolean(wanted && recordingLive && main.worker.directory === recordingMeasurement.directory);
   const quality = (!wanted || currentQuality) && recordingMeasurement.quality;
   return {
-    demo, settings, initialSetup, passwordSet: Boolean(password), wanted, live, storage,
+    version, demo, settings, initialSetup, passwordSet: Boolean(password), wanted, live, storage,
     recordingQuality: quality ? { ...quality, bytesPerHour: recordingMeasurement.bytesPerHour, current: currentQuality } : null,
     schedule: plan && {
       phase: runningPlan() ? 'recording' : (openPlan(plan) ? 'scheduled' : plan.phase),

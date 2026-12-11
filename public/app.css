@@ -64,6 +64,14 @@ body:has(.camera.expanded) { overflow: hidden; }
 .camera:is(:fullscreen, .expanded) .view { flex: 1; min-height: 0; aspect-ratio: auto; }
 .archive-player { display: flex; flex-direction: column; min-height: 0; }
 .camera:is(:fullscreen, .expanded) .archive-player { flex: 1; }
+body.compact-view { min-width: 0; overflow: hidden; }
+.compact-view :is(.topbar, #notice, .layout > .column:last-child, .camera-heading, .playback-timeline, .region-frame) { display: none; }
+.compact-view .camera {
+  position: fixed; inset: 0; display: flex; flex-direction: column; border: 0; border-radius: 0;
+}
+.compact-view .camera :is(.view, .archive-player) { flex: 1; min-height: 0; }
+.compact-view .camera .view { aspect-ratio: auto; }
+.compact-restore { position: absolute; z-index: 3; right: 10px; bottom: 10px; }
 .playback-date { display: flex; align-items: center; gap: 10px; }
 .archive-calendar { position: relative; }
 .calendar-panel {
@@ -213,6 +221,7 @@ summary { min-height: 25px; padding-block: 4px; cursor: pointer; color: #c5d5e5;
   transform: rotate(-45deg);
 }
 .panel-disclosure[open] > summary.heading::after { transform: translateY(-2px) rotate(45deg); }
+.settings-version { margin-inline-start: auto; flex: none; font-weight: 400; white-space: nowrap; }
 .connection-fields { display: grid; gap: 10px; margin-top: 8px; }
 .settings-actions { margin-top: 12px; }
 .settings-actions .button { justify-self: stretch; min-height: 40px; min-width: 0; white-space: normal; text-align: center; }

@@ -23,6 +23,7 @@ let taskbarDotState;
 let exiting = false;
 let canQuit = false;
 let confirmingExit = false;
+let regularWindow = null;
 
 function showWindow() {
   if (!window) return;
@@ -63,6 +64,27 @@ function openWindow() {
     return { action: 'deny' };
   });
   return window.loadURL(server.origin);
+}
+
+function setCompactView(enabled, aspectRatio) {
+  if (enabled === Boolean(regularWindow)) return;
+  if (enabled) {
+    regularWindow = { bounds: window.getNormalBounds(), maximized: window.isMaximized() };
+    if (regularWindow.maximized) window.unmaximize();
+    window.setMaximizable(false);
+    window.setMinimumSize(300, 160);
+    window.setAspectRatio(aspectRatio);
+    const width = Math.max(300, Math.min(560, Math.round(400 * aspectRatio)));
+    window.setContentSize(width, Math.round(width / aspectRatio));
+    return;
+  }
+  const { bounds, maximized } = regularWindow;
+  regularWindow = null;
+  window.setAspectRatio(0);
+  window.setMaximizable(true);
+  window.setMinimumSize(720, 540);
+  window.setBounds(bounds);
+  if (maximized) window.maximize();
 }
 
 async function changeRecording() {
@@ -144,6 +166,13 @@ async function start() {
     }
   }
   server = await import('../server.mjs');
+  ipcMain.handle('camera:set-compact-view', (event, enabled, aspectRatio) => {
+    if (event.sender !== window?.webContents || event.senderFrame?.url !== `${server.origin}/`
+      || typeof enabled !== 'boolean' || !Number.isFinite(aspectRatio) || aspectRatio < 0.5 || aspectRatio > 4) {
+      throw new Error('Не удалось изменить размер окна видеорегистратора.');
+    }
+    setCompactView(enabled, aspectRatio);
+  });
   ipcMain.handle('camera:choose-recording-folder', async (event, currentPath) => {
     if (event.sender !== window?.webContents || event.senderFrame?.url !== `${server.origin}/`) {
       throw new Error('Выбор папки доступен из окна видеорегистратора.');

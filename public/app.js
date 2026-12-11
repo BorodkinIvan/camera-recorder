@@ -58,6 +58,9 @@ let scheduleForm;
 
 const cameraPanel = byId('preview').closest('.camera');
 const fullscreenButton = byId('fullscreen-button');
+const compactButton = byId('compact-button');
+const compactRestore = byId('compact-restore');
+let changingCompactView = false;
 const archivePlayer = createArchivePlayer({ api, exportRange, formatVideoDuration, formatSize, renderExportProgress });
 const setupDialog = byId('archive-setup');
 const setupForm = byId('archive-setup-form');
@@ -211,6 +214,9 @@ function renderRecordingQuality() {
 function render(next) {
   const firstRender = !state;
   state = next;
+  const version = byId('settings-version');
+  version.hidden = !state.version;
+  version.textContent = state.version ? `Версия ${state.version}` : '';
   if (firstRender) {
     fillSettings();
     fillPreviewSettings();
@@ -429,6 +435,7 @@ byId('archive-mode').addEventListener('click', () => {
 function updateFullscreenButton() {
   const expanded = document.fullscreenElement === cameraPanel || cameraPanel.classList.contains('expanded');
   fullscreenButton.textContent = expanded ? 'Выйти из полного экрана' : 'На весь экран';
+  compactButton.hidden = expanded || !window.cameraDesktop?.setCompactView;
 }
 
 function expandInPage(expanded) {
@@ -458,9 +465,34 @@ fullscreenButton.addEventListener('click', async () => {
   }
   expandInPage(true);
 });
+async function changeCompactView(enabled) {
+  if (changingCompactView) return;
+  const video = archiveMode ? cameraPanel.querySelector('video.playback-visible') : null;
+  const preview = byId('preview');
+  const ratio = archiveMode ? video?.videoWidth / video?.videoHeight : preview.naturalWidth / preview.naturalHeight;
+  const aspectRatio = Number.isFinite(ratio) && ratio >= 0.5 && ratio <= 4 ? ratio : 16 / 9;
+  changingCompactView = true;
+  try {
+    await window.cameraDesktop.setCompactView(enabled, aspectRatio);
+    document.body.classList.toggle('compact-view', enabled);
+    compactRestore.hidden = !enabled;
+    (enabled ? compactRestore : compactButton).focus();
+  } catch (error) {
+    setNotice(error.message, true);
+  } finally {
+    changingCompactView = false;
+  }
+}
+
+compactButton.addEventListener('click', () => changeCompactView(true));
+compactRestore.addEventListener('click', () => changeCompactView(false));
+updateFullscreenButton();
 document.addEventListener('fullscreenchange', updateFullscreenButton);
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && cameraPanel.classList.contains('expanded')) {
+  if (event.key !== 'Escape') return;
+  if (document.body.classList.contains('compact-view')) {
+    void changeCompactView(false);
+  } else if (cameraPanel.classList.contains('expanded')) {
     expandInPage(false);
     fullscreenButton.focus();
   }
