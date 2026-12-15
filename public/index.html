@@ -100,17 +100,32 @@
             </div>
             <p class="help preview-feedback" id="preview-feedback" role="status" hidden></p>
           </div>
-          <div class="view" id="camera-view">
-            <img id="preview" alt="Видеопоток камеры" hidden>
-            <div class="view-empty" id="view-empty">
-              <span class="lens-icon" aria-hidden="true"></span>
-              <strong id="view-title">Поток не открыт</strong>
-              <span id="view-caption">Откройте онлайн-просмотр, чтобы увидеть изображение с камеры.</span>
+          <div class="live-player" id="live-player">
+            <div class="view" id="live-view">
+              <div id="live-picture" class="region-picture">
+                <img id="preview" alt="Видеопоток камеры" draggable="false" hidden>
+                <button id="live-region-frame" class="region-frame" type="button" aria-label="Переместить рамку стрелками" hidden></button>
+              </div>
+              <div class="view-empty" id="view-empty">
+                <span class="lens-icon" aria-hidden="true"></span>
+                <strong id="view-title">Поток не открыт</strong>
+                <span id="view-caption">Откройте онлайн-просмотр, чтобы увидеть изображение с камеры.</span>
+              </div>
+            </div>
+            <div class="live-region-controls" id="live-region-controls" hidden>
+              <button class="button subtle" id="live-select-region" type="button" disabled>Выделить область</button>
+              <div class="region-tools" id="live-region-tools" hidden>
+                <label for="live-region-size">Размер области</label>
+                <input type="range" min="10" max="95" step="5" value="50" id="live-region-size" aria-label="Размер области">
+                <output id="live-region-percent" for="live-region-size" aria-live="off">50%</output>
+                <button class="button subtle" id="live-region-zoom" type="button">Увеличить</button>
+                <button class="text-button" id="live-region-cancel" type="button">Отменить выделение</button>
+              </div>
             </div>
           </div>
           <div class="archive-player" id="archive-player" hidden>
             <div class="view" id="archive-view">
-              <div id="archive-picture" class="archive-picture">
+              <div id="archive-picture" class="region-picture">
                 <video id="archive-video" playsinline muted preload="auto" aria-hidden="true"></video>
                 <video id="archive-video-next" playsinline muted preload="auto" aria-hidden="true"></video>
                 <button id="archive-region-frame" class="region-frame" type="button" aria-label="Переместить рамку стрелками" hidden></button>

@@ -74,15 +74,15 @@ h2 { font-size: 16px; line-height: 1.3; font-weight: 660; }
 .camera.expanded { position: fixed; inset: 0; z-index: 20; }
 body:has(.camera.expanded) { overflow: hidden; }
 .camera:is(:fullscreen, .expanded) .view { flex: 1; min-height: 0; aspect-ratio: auto; }
-.archive-player { display: flex; flex-direction: column; min-height: 0; }
-.camera:is(:fullscreen, .expanded) .archive-player { flex: 1; }
+.live-player, .archive-player { display: flex; flex-direction: column; min-height: 0; }
+.camera:is(:fullscreen, .expanded) :is(.live-player, .archive-player) { flex: 1; }
 body.compact-view { min-width: 0; overflow: hidden; }
-.compact-view :is(.topbar, #notice, .layout > .column:last-child, .camera-heading, .playback-timeline, .region-frame) { display: none; }
+.compact-view :is(.topbar, #notice, .layout > .column:last-child, .camera-heading, .live-region-controls, .playback-timeline, .region-frame) { display: none; }
 .compact-view .camera {
   --compact-control-size: 24px;
   position: fixed; inset: 0; display: flex; flex-direction: column; border: 0; border-radius: 0;
 }
-.compact-view .camera :is(.view, .archive-player) { flex: 1; min-height: 0; }
+.compact-view .camera :is(.view, .live-player, .archive-player) { flex: 1; min-height: 0; }
 .compact-view .camera .view { aspect-ratio: auto; }
 .compact-restore.button {
   position: absolute; z-index: 3; right: calc(var(--compact-control-size) + 8px); bottom: 4px;
@@ -161,8 +161,8 @@ body.compact-view { min-width: 0; overflow: hidden; }
 .view :is(img, video) { position: absolute; width: 100%; height: 100%; object-fit: contain; background: #0c1118; }
 .archive-player video { visibility: hidden; }
 .archive-player video.playback-visible { visibility: visible; }
-.archive-picture { position: absolute; inset: 0; width: 100%; height: 100%; margin: auto; overflow: hidden; }
-.archive-picture.region-zoomed video {
+.region-picture { position: absolute; inset: 0; width: 100%; height: 100%; margin: auto; overflow: hidden; }
+.region-picture.region-zoomed :is(img, video) {
   transform-origin: 0 0;
   transform: scale(var(--region-scale)) translate(var(--region-x), var(--region-y));
 }
@@ -177,6 +177,9 @@ body.compact-view { min-width: 0; overflow: hidden; }
 .region-tools input { width: clamp(90px, 22%, 165px); padding: 0; accent-color: var(--accent); }
 .region-tools output { min-width: 34px; }
 .region-tools .button { min-height: 36px; }
+.live-region-controls { padding: 8px 19px; border-top: 1px solid var(--line); }
+.live-region-controls .button { min-height: 36px; }
+.live-region-controls .region-tools { margin-top: 0; }
 .archive-player .view-empty { color: #e6eef7; font-size: 13px; border-radius: 8px; background: #0c1118de; }
 .view-empty { z-index: 1; display: grid; justify-items: center; gap: 10px; padding: 14px 22px; text-align: center; }
 .view-empty strong { font-size: 18px; font-weight: 630; }

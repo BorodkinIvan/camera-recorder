@@ -41,23 +41,23 @@ function estimateSelection(segments, start, end) {
   return { duration, bytes };
 }
 
-function createRegionTools(onChange, pause) {
-  const view = byId('archive-view');
-  const picture = byId('archive-picture');
-  const select = byId('archive-select-region');
-  const tools = byId('archive-region-tools');
-  const frame = byId('archive-region-frame');
-  const input = byId('archive-region-size');
-  const value = byId('archive-region-percent');
-  const zoom = byId('archive-region-zoom');
-  let video;
+export function createRegionTools(prefix, { onChange, onSelect } = {}) {
+  const view = byId(`${prefix}-view`);
+  const picture = byId(`${prefix}-picture`);
+  const select = byId(`${prefix}-select-region`);
+  const tools = byId(`${prefix}-region-tools`);
+  const frame = byId(`${prefix}-region-frame`);
+  const input = byId(`${prefix}-region-size`);
+  const value = byId(`${prefix}-region-percent`);
+  const zoom = byId(`${prefix}-region-zoom`);
+  let media;
+  let aspect = 16 / 9;
   let region;
   let drag;
   let zoomed = false;
 
   function fit() {
     if (!view.clientWidth || !view.clientHeight) return;
-    const aspect = video?.videoHeight ? video.videoWidth / video.videoHeight : 16 / 9;
     const width = Math.min(view.clientWidth, view.clientHeight * aspect);
     picture.style.width = width + 'px';
     picture.style.height = width / aspect + 'px';
@@ -65,10 +65,10 @@ function createRegionTools(onChange, pause) {
 
   function render() {
     select.hidden = Boolean(region);
-    select.disabled = !video;
+    select.disabled = !media;
     tools.hidden = !region;
-    frame.hidden = !region || zoomed || !video;
-    zoom.disabled = !video;
+    frame.hidden = !region || zoomed || !media;
+    zoom.disabled = !media;
     picture.classList.toggle('region-zoomed', zoomed);
     if (!region) return;
     const { x, y, size } = region;
@@ -88,13 +88,13 @@ function createRegionTools(onChange, pause) {
     const edge = 1 - size / 100;
     region = { size, x: clamp(x, 0, edge), y: clamp(y, 0, edge) };
     render();
-    onChange();
+    onChange?.();
   }
 
   const observer = new ResizeObserver(fit);
   observer.observe(view);
   select.addEventListener('click', () => {
-    pause();
+    onSelect?.();
     change(50, .25, .25);
     frame.focus();
   });
@@ -112,9 +112,9 @@ function createRegionTools(onChange, pause) {
     zoomed = false;
     render();
   }
-  byId('archive-region-cancel').addEventListener('click', () => {
+  byId(`${prefix}-region-cancel`).addEventListener('click', () => {
     reset();
-    onChange();
+    onChange?.();
     select.focus();
   });
   frame.addEventListener('pointerdown', event => {
@@ -125,7 +125,7 @@ function createRegionTools(onChange, pause) {
     drag = { id: event.pointerId, x: event.clientX, y: event.clientY, region };
   });
   frame.addEventListener('pointermove', event => {
-    if (drag?.id !== event.pointerId) return;
+    if (!region || drag?.id !== event.pointerId) return;
     const { width, height } = picture.getBoundingClientRect();
     if (!width || !height) return;
     change(region.size, drag.region.x + (event.clientX - drag.x) / width,
@@ -134,7 +134,7 @@ function createRegionTools(onChange, pause) {
   frame.addEventListener('lostpointercapture', () => { drag = undefined; });
   frame.addEventListener('keydown', event => {
     const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
-    if (!direction) return;
+    if (!region || !direction) return;
     event.preventDefault();
     const step = event.shiftKey ? .05 : .01;
     change(region.size, region.x + direction[0] * step, region.y + direction[1] * step);
@@ -143,9 +143,13 @@ function createRegionTools(onChange, pause) {
   return {
     area: () => region,
     reset,
-    fit,
-    showVideo(next) {
-      video = next;
+    showMedia(next) {
+      const width = next?.videoWidth ?? next?.naturalWidth;
+      const height = next?.videoHeight ?? next?.naturalHeight;
+      const ratio = width && height ? width / height : 16 / 9;
+      if (media === next && aspect === ratio) return;
+      media = next;
+      aspect = ratio;
       fit();
       render();
     },
@@ -194,13 +198,16 @@ export function createArchivePlayer({ api, exportRange, formatVideoDuration, for
   let exporting = false;
   let exportError = '';
   let exportState = {};
-  const regionTools = createRegionTools(() => {
-    clearExport();
-    renderSelection();
-  }, () => {
-    running = false;
-    active?.video.pause();
-    showPlayButton();
+  const regionTools = createRegionTools('archive', {
+    onChange() {
+      clearExport();
+      renderSelection();
+    },
+    onSelect() {
+      running = false;
+      active?.video.pause();
+      showPlayButton();
+    },
   });
 
   const width = () => Number(scale.value);
@@ -353,7 +360,7 @@ export function createArchivePlayer({ api, exportRange, formatVideoDuration, for
     active = undefined;
     dragging = false;
     regionTools.reset();
-    regionTools.showVideo();
+    regionTools.showMedia();
     slots.forEach(resetSlot);
   }
 
@@ -392,7 +399,7 @@ export function createArchivePlayer({ api, exportRange, formatVideoDuration, for
     if (active && active !== slot) active.video.classList.remove('playback-visible');
     slot.video.classList.add('playback-visible');
     active = slot;
-    regionTools.showVideo(slot.video);
+    regionTools.showMedia(slot.video);
     pending = undefined;
     status();
     if (running) startPlaying(active);
@@ -475,7 +482,7 @@ export function createArchivePlayer({ api, exportRange, formatVideoDuration, for
       slot.video.addEventListener(event, () => ready(slot));
     }
     slot.video.addEventListener('resize', () => {
-      if (slot === active) regionTools.fit();
+      if (slot === active) regionTools.showMedia(slot.video);
     });
     slot.video.addEventListener('timeupdate', () => {
       if (slot !== active || pending || dragging || !running || !slot.clip) return;

@@ -1,4 +1,4 @@
-import { createArchivePlayer } from './playback.js';
+import { createArchivePlayer, createRegionTools } from './playback.js';
 
 const byId = id => document.getElementById(id);
 const recordingLabels = {
@@ -56,7 +56,8 @@ let discardedExport;
 let archiveMode = false;
 let scheduleForm;
 
-const cameraPanel = byId('preview').closest('.camera');
+const preview = byId('preview');
+const cameraPanel = preview.closest('.camera');
 const fullscreenButton = byId('fullscreen-button');
 const compactButton = byId('compact-button');
 const compactRestore = byId('compact-restore');
@@ -64,6 +65,7 @@ const compactResize = byId('compact-resize');
 const updateButton = byId('app-update');
 let changingCompactView = false;
 const archivePlayer = createArchivePlayer({ api, exportRange, formatVideoDuration, formatSize, renderExportProgress });
+const liveRegion = createRegionTools('live');
 const setupDialog = byId('archive-setup');
 const setupForm = byId('archive-setup-form');
 const setupFolder = byId('archive-setup-folder');
@@ -378,7 +380,8 @@ async function poll() {
 }
 
 function showWaiting() {
-  byId('preview').hidden = true;
+  preview.hidden = true;
+  liveRegion.showMedia();
   byId('view-empty').hidden = false;
   byId('live-badge').hidden = true;
   byId('view-title').textContent = watching ? 'Подключение к камере' : 'Поток не открыт';
@@ -386,6 +389,10 @@ function showWaiting() {
     ? (appOffline ? 'Видеорегистратор недоступен.' : (state?.previewIssue ?? state?.captureIssue) || 'Ожидаем видеопоток.')
     : 'Откройте онлайн-просмотр, чтобы увидеть изображение с камеры.';
 }
+
+preview.addEventListener('load', () => {
+  if (watching && !archiveMode && !preview.hidden) liveRegion.showMedia(preview);
+});
 
 async function getFrame(version) {
   if (!watching || version !== viewVersion) return;
@@ -397,12 +404,12 @@ async function getFrame(version) {
       if (!watching || version !== viewVersion) return;
       const old = imageUrl;
       imageUrl = URL.createObjectURL(jpeg);
-      byId('preview').src = imageUrl;
-      byId('preview').hidden = false;
+      preview.src = imageUrl;
+      preview.hidden = false;
       byId('view-empty').hidden = true;
       byId('live-badge').hidden = false;
       if (old) URL.revokeObjectURL(old);
-    } else {
+    } else if (version === viewVersion) {
       showWaiting();
     }
   } catch {
@@ -418,11 +425,13 @@ byId('preview-button').addEventListener('click', event => {
   watching = !watching;
   viewVersion++;
   event.currentTarget.dataset.watching = String(watching);
+  byId('live-region-controls').hidden = !watching;
   showWaiting();
   if (watching) {
     getFrame(viewVersion);
   } else {
-    byId('preview').removeAttribute('src');
+    liveRegion.reset();
+    preview.removeAttribute('src');
     if (imageUrl) URL.revokeObjectURL(imageUrl);
     imageUrl = undefined;
   }
@@ -431,7 +440,7 @@ byId('preview-button').addEventListener('click', event => {
 byId('archive-mode').addEventListener('click', () => {
   archiveMode = !archiveMode;
   viewVersion++;
-  byId('camera-view').hidden = archiveMode;
+  byId('live-player').hidden = archiveMode;
   byId('archive-player').hidden = !archiveMode;
   byId('camera-title').textContent = archiveMode ? 'Просмотр архива' : 'Онлайн-просмотр';
   byId('archive-mode').textContent = archiveMode ? 'К онлайн-просмотру' : 'Просмотр архива';
@@ -485,7 +494,6 @@ fullscreenButton.addEventListener('click', async () => {
 async function changeCompactView(enabled) {
   if (changingCompactView) return;
   const video = archiveMode ? cameraPanel.querySelector('video.playback-visible') : null;
-  const preview = byId('preview');
   const ratio = archiveMode ? video?.videoWidth / video?.videoHeight : preview.naturalWidth / preview.naturalHeight;
   const aspectRatio = Number.isFinite(ratio) && ratio >= 0.5 && ratio <= 4 ? ratio : 16 / 9;
   changingCompactView = true;
