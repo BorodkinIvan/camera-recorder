@@ -310,7 +310,12 @@ async function sampleScheduleRate() {
   const key = planSettingsKey();
   rateSampling = (async () => {
     try {
-      if (await freeDiskBytes(settings.folder) < 20_000_000) {
+      const free = await freeDiskBytes(settings.folder).catch(error => {
+        throw new RequestError(422, error.code
+          ? 'Не удалось проверить папку и свободное место на диске.'
+          : error.message);
+      });
+      if (free < 20_000_000) {
         throw new RequestError(422, 'На диске недостаточно места для короткой пробы.');
       }
       const rate = await measureDiskRate(cameraInput(settings, password, demo), demo);

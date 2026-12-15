@@ -135,6 +135,9 @@ const [electronZips, [nsis, nsisPlugins], updateBase] = await Promise.all([
 const defines = { VERSION: version, SETUP_FILE: path.join(output, 'CameraRecorder-Setup.exe'),
   PLUGINS: path.join(nsisPlugins, 'plugins', 'x86-unicode') };
 const files = ['CameraRecorder-Setup.exe'];
+const makensis = path.join(nsis, 'Bin', 'makensis.exe');
+defines.DISK_SPACE_HELPER = path.join(staging, 'CameraRecorder-DiskSpace.exe');
+run(makensis, [`/DDISK_SPACE_HELPER=${defines.DISK_SPACE_HELPER}`, 'disk-space.nsi'], path.join(root, 'build'));
 
 for (const [index, variant] of variants.entries()) {
   const bundle = path.join(staging, variant.id);
@@ -187,6 +190,7 @@ for (const [index, variant] of variants.entries()) {
 }
 
 for (const file of ['ffmpeg.exe', 'ffprobe.exe', 'LICENSE']) releaseFiles.add(`resources\\ffmpeg\\${file}`);
+releaseFiles.add('resources\\CameraRecorder-DiskSpace.exe');
 releaseFolders.add('resources\\ffmpeg');
 const removal = path.join(staging, 'remove-runtime.nsh');
 await writeFile(removal, [
@@ -195,7 +199,7 @@ await writeFile(removal, [
 ].join('\n') + '\n');
 defines.REMOVE_RUNTIME = removal;
 
-run(path.join(nsis, 'Bin', 'makensis.exe'), [
+run(makensis, [
   '/INPUTCHARSET', 'UTF8', ...Object.entries(defines).map(([name, value]) => `/D${name}=${value}`), 'setup.nsi',
 ], path.join(root, 'build'));
 

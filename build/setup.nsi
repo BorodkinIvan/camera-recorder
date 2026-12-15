@@ -153,6 +153,12 @@ appExtracted:
   IfErrors failed
 
 finishInstallation:
+  ${IfNot} ${AtLeastWin10}
+    SetOutPath "$INSTDIR\resources"
+    ClearErrors
+    File "/oname=CameraRecorder-DiskSpace.exe" "${DISK_SPACE_HELPER}"
+    IfErrors failed
+  ${EndIf}
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Camera Recorder.lnk" "$INSTDIR\CameraRecorder.exe"

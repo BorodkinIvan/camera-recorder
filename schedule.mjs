@@ -81,23 +81,31 @@ Add-Type -Namespace CameraRecorder -Name Disk -MemberDefinition @'
 public static extern bool GetDiskFreeSpaceEx(string path, out ulong available, out ulong total, out ulong free);
 '@
 $available = $total = $free = [UInt64]0
-$path = $env:CAMERA_DISK_QUERY_PATH.TrimEnd('\') + '\'
-if (![CameraRecorder.Disk]::GetDiskFreeSpaceEx($path, [ref]$available, [ref]$total, [ref]$free)) { exit 1 }
+if (![CameraRecorder.Disk]::GetDiskFreeSpaceEx($env:CAMERA_DISK_QUERY_PATH, [ref]$available, [ref]$total, [ref]$free)) { exit 1 }
 [Console]::WriteLine($available.ToString([Globalization.CultureInfo]::InvariantCulture))
 `;
 
 async function legacyWindowsFreeBytes(folder) {
-  const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const encoded = Buffer.from(legacyDiskCommand, 'utf16le').toString('base64');
-  const { stdout } = await promisify(execFile)(powershell, [
-    '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded,
-  ], {
+  const helper = path.join(path.dirname(process.execPath), 'resources', 'CameraRecorder-DiskSpace.exe');
+  const options = {
     windowsHide: true,
     timeout: 8000,
-    env: { ...process.env, CAMERA_DISK_QUERY_PATH: folder },
+    env: { ...process.env, CAMERA_DISK_QUERY_PATH: folder.endsWith('\\') ? folder : folder + '\\' },
+  };
+  const run = promisify(execFile);
+  const output = await run(helper, [], options).catch(error => {
+    if (error.code !== 'ENOENT') {
+      const detail = Number.isInteger(error.code) ? ` Код Windows: ${error.code}.` : '';
+      throw new Error('Не удалось проверить свободное место в папке записи.' + detail);
+    }
+    // Keep source runs and unpacked bundles usable without the Windows installer.
+    const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const encoded = Buffer.from(legacyDiskCommand, 'utf16le').toString('base64');
+    return run(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], options);
   });
-  const bytes = Number(stdout.trim());
-  if (!/^\d+$/.test(stdout.trim()) || !Number.isSafeInteger(bytes)) throw new Error('Не удалось определить свободное место на диске.');
+  const value = output.stdout.trim();
+  const bytes = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(bytes)) throw new Error('Не удалось определить свободное место на диске.');
   return bytes;
 }
 
