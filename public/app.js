@@ -47,6 +47,8 @@ let viewVersion = 0;
 let imageUrl;
 let notice = '';
 let noticeError = false;
+let dismissedNotice = '';
+let lastNotice = '';
 let appOffline = false;
 let exportPending = false;
 const dismissedExportKey = 'camera.export.dismissed';
@@ -149,6 +151,7 @@ async function api(url, data) {
 function setNotice(text = '', error = false) {
   notice = text;
   noticeError = error;
+  dismissedNotice = '';
   renderNotice();
 }
 
@@ -157,10 +160,17 @@ function renderNotice() {
   const problem = appOffline ? 'Видеорегистратор недоступен. Проверьте окно приложения.' : state?.archiveIssue
     || (state?.wanted ? state.captureIssue : '');
   const text = problem || notice || (state?.demo ? 'Открыт тестовый видеопоток.' : '');
-  message.hidden = !text;
-  message.textContent = text;
+  if (text !== lastNotice) dismissedNotice = '';
+  lastNotice = text;
+  message.hidden = !text || text === dismissedNotice;
+  byId('notice-text').textContent = text;
   message.dataset.error = Boolean(problem || noticeError);
 }
+
+byId('notice-close').addEventListener('click', () => {
+  dismissedNotice = lastNotice;
+  renderNotice();
+});
 
 function fillSettings() {
   const { folder, maxBytes, seconds, url, username } = state.settings;
@@ -187,6 +197,31 @@ function renderCameras() {
     list.dataset.cameras = signature;
   }
   list.value = selectedCameraId;
+  renderQuickCamera();
+}
+
+function renderQuickCamera() {
+  if (!state) return;
+  const list = byId('quick-camera');
+  const entries = state.cameras ?? [];
+  const signature = JSON.stringify(entries.map(camera => [camera.id, camera.name]));
+  if (list.dataset.cameras !== signature) {
+    list.replaceChildren(new Option('Текущая камера', ''), ...entries.map(camera => new Option(camera.name, camera.id)));
+    list.options[0].disabled = true;
+    list.dataset.cameras = signature;
+  }
+  const current = entries.find(camera => camera.url === state.settings.url && camera.username === state.settings.username);
+  list.value = current?.id ?? '';
+  let reason = '';
+  if (state.wanted) reason = 'Для переключения остановите запись.';
+  else if (['scheduled', 'recording'].includes(state.schedule?.phase)) reason = 'Для переключения отмените запись по расписанию.';
+  else if (dirty) reason = 'Сначала сохраните изменения в настройках.';
+  else if (!entries.length) reason = 'Добавьте камеру в настройках подключения.';
+  list.disabled = Boolean(reason || busy || appOffline);
+  const help = byId('quick-camera-help');
+  help.textContent = reason;
+  help.hidden = !reason;
+  list.title = reason;
 }
 
 function showArchiveSetup() {
@@ -443,7 +478,6 @@ byId('preview-button').addEventListener('click', event => {
   watching = !watching;
   viewVersion++;
   event.currentTarget.dataset.watching = String(watching);
-  byId('live-region-controls').hidden = !watching;
   showWaiting();
   if (watching) {
     getFrame(viewVersion);
@@ -453,6 +487,7 @@ byId('preview-button').addEventListener('click', event => {
     if (imageUrl) URL.revokeObjectURL(imageUrl);
     imageUrl = undefined;
   }
+  byId('live-select-region').hidden = !watching;
 });
 
 byId('archive-mode').addEventListener('click', () => {
@@ -562,7 +597,7 @@ document.addEventListener('keydown', event => {
   }
 });
 
-byId('settings-form').addEventListener('input', () => { dirty = true; });
+byId('settings-form').addEventListener('input', () => { dirty = true; renderQuickCamera(); });
 byId('saved-camera').addEventListener('change', event => {
   selectedCameraId = event.currentTarget.value;
   const camera = state.cameras?.find(item => item.id === selectedCameraId);
@@ -574,6 +609,60 @@ byId('saved-camera').addEventListener('change', event => {
   byId('password').placeholder = same && state.passwordSet ? 'Введён' : 'Введите пароль';
   byId('find-camera-feedback').hidden = true;
   dirty = true;
+  renderQuickCamera();
+});
+let pendingCameraId = '';
+const cameraPasswordDialog = byId('camera-password-dialog');
+async function selectQuickCamera(id, password) {
+  busy = true;
+  render(state);
+  try {
+    const data = { id };
+    if (password !== undefined) data.password = password;
+    const result = await api('/api/camera/switch', data);
+    if (result.passwordRequired) {
+      pendingCameraId = id;
+      const camera = state.cameras.find(item => item.id === id);
+      byId('camera-password-caption').textContent = `Введите пароль для камеры «${camera?.name ?? ''}». Он сохранится только до выхода из программы.`;
+      byId('camera-switch-password').value = '';
+      byId('camera-switch-error').hidden = true;
+      cameraPasswordDialog.showModal();
+      return;
+    }
+    state = result.state;
+    if (cameraPasswordDialog.open) cameraPasswordDialog.close();
+    pendingCameraId = '';
+    byId('camera-switch-password').value = '';
+    fillSettings();
+    liveRegion.reset();
+    byId('live-select-region').hidden = !watching;
+    viewVersion++;
+    showWaiting();
+    if (watching && !archiveMode) getFrame(viewVersion);
+    setNotice('Камера переключена.');
+  } catch (error) {
+    if (cameraPasswordDialog.open) {
+      byId('camera-switch-error').textContent = error.message;
+      byId('camera-switch-error').hidden = false;
+    } else setNotice(error.message, true);
+  } finally {
+    busy = false;
+    render(state);
+  }
+}
+byId('quick-camera').addEventListener('change', event => {
+  const id = event.currentTarget.value;
+  if (id) void selectQuickCamera(id);
+});
+byId('camera-password-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (pendingCameraId && !busy) void selectQuickCamera(pendingCameraId, byId('camera-switch-password').value);
+});
+byId('camera-password-cancel').addEventListener('click', () => cameraPasswordDialog.close());
+cameraPasswordDialog.addEventListener('close', () => {
+  pendingCameraId = '';
+  byId('camera-switch-password').value = '';
+  renderQuickCamera();
 });
 byId('find-camera-stream').addEventListener('click', async event => {
   const button = event.currentTarget;

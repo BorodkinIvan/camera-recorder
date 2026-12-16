@@ -118,6 +118,10 @@ await Promise.all(['ffmpeg', 'ffprobe'].map(command => runTool(command, ['-versi
   .catch(() => { throw new Error('Проверьте установку FFmpeg и FFprobe. Обе команды должны быть доступны через PATH.'); });
 
 let password = '';
+const sessionPasswords = new Map();
+function accountKey(url, username) {
+  return url ? `${new URL(url).host}\n${username}` : '';
+}
 let cameras = [];
 let camerasFileInvalid = false;
 try {
@@ -580,6 +584,7 @@ async function saveSettings(body) {
   await Promise.all([closeWorker(main), closeWorker(viewer)]);
   settings = updated;
   password = body.password || (sameAccount ? password : '');
+  if (settings.url && (password || demo)) sessionPasswords.set(accountKey(settings.url, settings.username), password);
   viewer.useMainAfterFailure = false;
   for (const slot of [main, viewer]) {
     slot.issue = '';
@@ -587,6 +592,23 @@ async function saveSettings(body) {
   }
   await maintain();
   return status();
+}
+
+async function switchCamera(body) {
+  if (wanted) throw new RequestError(409, 'Остановите запись перед переключением камеры.');
+  if (openPlan(plan)) throw new RequestError(409, 'Отмените запись по расписанию перед переключением камеры.');
+  const camera = cameras.find(item => item.id === body?.id);
+  if (!camera) throw new RequestError(404, 'Камера не найдена.');
+  if (camera.url === settings.url && camera.username === settings.username) return { state: status() };
+  const key = accountKey(camera.url, camera.username);
+  if (body.password === undefined && !sessionPasswords.has(key) && !demo) return { passwordRequired: true };
+  if (body.password !== undefined && (typeof body.password !== 'string' || body.password.length > 512)) {
+    throw new RequestError(400, 'Проверьте длину пароля.');
+  }
+  const secret = body.password ?? sessionPasswords.get(key) ?? '';
+  const next = await saveSettings({ ...settings, url: camera.url, username: camera.username, password: secret });
+  sessionPasswords.set(key, secret);
+  return { state: next };
 }
 
 let streamSearch;
@@ -1047,6 +1069,7 @@ async function handle(request, response) {
     const body = await readJson(request);
     if (route.pathname === '/api/open-recording-folder') return json(response, 200, await openRecordingFolder());
     if (route.pathname === '/api/cameras') return json(response, 200, await serialize(() => saveCamera(body)));
+    if (route.pathname === '/api/camera/switch') return json(response, 200, await serialize(() => switchCamera(body)));
     if (route.pathname === '/api/camera/find-stream') return json(response, 200, await findCameraStream(body));
     if (route.pathname === '/api/settings') return json(response, 200, await serialize(() => saveSettings(body)));
     if (route.pathname === '/api/preview-settings') {

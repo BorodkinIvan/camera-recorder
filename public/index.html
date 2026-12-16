@@ -36,7 +36,7 @@
     </div>
   </header>
   <main>
-    <div id="notice" class="notice" role="status" hidden></div>
+    <div id="notice" class="notice" role="status" hidden><span id="notice-text"></span><button class="notice-close" id="notice-close" type="button" aria-label="Закрыть уведомление" title="Закрыть уведомление">×</button></div>
     <div class="layout">
       <div class="column">
         <section class="panel camera" aria-labelledby="camera-title">
@@ -112,14 +112,19 @@
                 <span id="view-caption">Откройте онлайн-просмотр, чтобы увидеть изображение с камеры.</span>
               </div>
             </div>
-            <div class="live-region-controls" id="live-region-controls" hidden>
-              <button class="button subtle" id="live-select-region" type="button" disabled>Выделить область</button>
+            <div class="live-region-controls" id="live-region-controls">
+              <button class="button subtle" id="live-select-region" type="button" disabled hidden>Выделить область</button>
               <div class="region-tools" id="live-region-tools" hidden>
                 <label for="live-region-size">Размер области</label>
                 <input type="range" min="10" max="95" step="5" value="50" id="live-region-size" aria-label="Размер области">
                 <output id="live-region-percent" for="live-region-size" aria-live="off">50%</output>
                 <button class="button subtle" id="live-region-zoom" type="button">Увеличить</button>
                 <button class="text-button" id="live-region-cancel" type="button">Отменить выделение</button>
+              </div>
+              <div class="quick-camera">
+                <label for="quick-camera">Камера</label>
+                <select id="quick-camera" aria-describedby="quick-camera-help" disabled><option value="">Текущая камера</option></select>
+                <span class="help" id="quick-camera-help" role="status" hidden></span>
               </div>
             </div>
           </div>
@@ -321,6 +326,15 @@
       </div>
     </div>
   </main>
+  <dialog class="schedule-dialog camera-password-dialog" id="camera-password-dialog" aria-labelledby="camera-password-title">
+    <form id="camera-password-form">
+      <div class="schedule-heading"><h2 id="camera-password-title">Пароль камеры</h2></div>
+      <p class="help" id="camera-password-caption"></p>
+      <label>Пароль<input id="camera-switch-password" type="password" autocomplete="current-password"></label>
+      <p class="range-error" id="camera-switch-error" role="alert" hidden></p>
+      <div class="camera-password-actions"><button class="button subtle" id="camera-password-cancel" type="button">Отмена</button><button class="button primary" type="submit">Подключить</button></div>
+    </form>
+  </dialog>
   <dialog class="schedule-dialog archive-setup" id="archive-setup" aria-labelledby="archive-setup-title">
     <div class="schedule-heading">
       <h2 id="archive-setup-title">Настройка архива</h2>
