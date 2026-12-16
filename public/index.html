@@ -234,8 +234,14 @@
               <details id="connection">
                 <summary>Подключение к камере</summary>
                 <div class="connection-fields">
-                  <label>Адрес RTSP
-                    <input id="url" type="text" placeholder="rtsp://camera.example:554/streaming/video0" spellcheck="false" autocapitalize="off">
+                  <label>Сохранённые камеры
+                    <select id="saved-camera"><option value="">Новая камера</option></select>
+                  </label>
+                  <label>Название камеры
+                    <input id="camera-name" type="text" maxlength="80" placeholder="Например, Склад" autocomplete="off">
+                  </label>
+                  <label>IP камеры или адрес RTSP
+                    <input id="url" type="text" placeholder="192.168.1.100" spellcheck="false" autocapitalize="off">
                   </label>
                   <div class="form-pair">
                     <label>Логин
@@ -245,6 +251,8 @@
                       <input id="password" type="password" autocomplete="off" placeholder="Введите пароль">
                     </label>
                   </div>
+                  <button class="button subtle" id="find-camera-stream" type="button">Найти видеопоток</button>
+                  <p class="help" id="find-camera-feedback" role="status" hidden></p>
                 </div>
               </details>
             </fieldset>

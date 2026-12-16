@@ -55,6 +55,7 @@ let discardingExport;
 let discardedExport;
 let archiveMode = false;
 let scheduleForm;
+let selectedCameraId = '';
 
 const preview = byId('preview');
 const cameraPanel = preview.closest('.camera');
@@ -170,6 +171,22 @@ function fillSettings() {
   byId('username').value = username;
   byId('password').value = '';
   byId('password').placeholder = state.passwordSet ? 'Введён' : 'Введите пароль';
+  const camera = state.cameras?.find(item => item.id === selectedCameraId && item.url === url && item.username === username)
+    ?? state.cameras?.find(item => item.url === url && item.username === username);
+  selectedCameraId = camera?.id ?? '';
+  byId('camera-name').value = camera?.name ?? '';
+  renderCameras();
+}
+
+function renderCameras() {
+  const list = byId('saved-camera');
+  const entries = state?.cameras ?? [];
+  const signature = JSON.stringify(entries.map(camera => [camera.id, camera.name]));
+  if (list.dataset.cameras !== signature) {
+    list.replaceChildren(new Option('Новая камера', ''), ...entries.map(camera => new Option(camera.name, camera.id)));
+    list.dataset.cameras = signature;
+  }
+  list.value = selectedCameraId;
 }
 
 function showArchiveSetup() {
@@ -230,6 +247,7 @@ function renderRecordingQuality() {
 function render(next) {
   const firstRender = !state;
   state = next;
+  renderCameras();
   const version = byId('app-version');
   version.hidden = !state.version;
   version.textContent = state.version ? `Версия ${state.version}` : '';
@@ -545,6 +563,43 @@ document.addEventListener('keydown', event => {
 });
 
 byId('settings-form').addEventListener('input', () => { dirty = true; });
+byId('saved-camera').addEventListener('change', event => {
+  selectedCameraId = event.currentTarget.value;
+  const camera = state.cameras?.find(item => item.id === selectedCameraId);
+  byId('camera-name').value = camera?.name ?? '';
+  byId('url').value = camera?.url ?? '';
+  byId('username').value = camera?.username ?? 'admin';
+  byId('password').value = '';
+  const same = camera && camera.url === state.settings.url && camera.username === state.settings.username;
+  byId('password').placeholder = same && state.passwordSet ? 'Введён' : 'Введите пароль';
+  byId('find-camera-feedback').hidden = true;
+  dirty = true;
+});
+byId('find-camera-stream').addEventListener('click', async event => {
+  const button = event.currentTarget;
+  const feedback = byId('find-camera-feedback');
+  const fields = ['url', 'username', 'password'];
+  const values = fields.map(id => byId(id).value);
+  button.disabled = true;
+  feedback.hidden = false;
+  feedback.textContent = 'Ищем видеопоток…';
+  try {
+    const result = await api('/api/camera/find-stream', {
+      url: values[0].trim(), username: values[1], password: values[2],
+    });
+    if (fields.some((id, index) => byId(id).value !== values[index])) {
+      feedback.textContent = 'Данные камеры изменились. Повторите поиск.';
+      return;
+    }
+    byId('url').value = result.url;
+    dirty = true;
+    feedback.textContent = `Поток найден: ${result.width}×${result.height}. Сохраните настройки.`;
+  } catch (error) {
+    feedback.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
 setupForm.addEventListener('input', () => setupError());
 byId('archive-setup-later').addEventListener('click', () => setupDialog.close());
 byId('archive-setup-browse').addEventListener('click', async () => {
@@ -629,6 +684,12 @@ byId('settings-form').addEventListener('submit', async event => {
   render(state);
   try {
     state = await api('/api/settings', body);
+    const name = byId('camera-name').value.trim();
+    if (name && state.settings.url) {
+      const saved = await api('/api/cameras', { id: selectedCameraId, name });
+      selectedCameraId = saved.id;
+      state.cameras = saved.cameras;
+    }
     fillSettings();
     dirty = false;
     setNotice('Настройки сохранены.');

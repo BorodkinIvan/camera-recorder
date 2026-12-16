@@ -20,6 +20,7 @@ const host = `127.0.0.1:${port}`;
 const origin = `http://${host}`;
 const dataDirectory = path.resolve(process.env.CAMERA_DATA_DIR || path.join(project, demo ? 'state-demo' : 'state'));
 const settingsFile = path.join(dataDirectory, 'settings.json');
+const camerasFile = path.join(dataDirectory, 'cameras.json');
 const profileRecordingFolder = path.join(dataDirectory, 'Записи');
 const planFile = path.join(dataDirectory, 'schedule.json');
 const exportSizeFile = path.join(dataDirectory, 'export-size.json');
@@ -117,6 +118,23 @@ await Promise.all(['ffmpeg', 'ffprobe'].map(command => runTool(command, ['-versi
   .catch(() => { throw new Error('Проверьте установку FFmpeg и FFprobe. Обе команды должны быть доступны через PATH.'); });
 
 let password = '';
+let cameras = [];
+let camerasFileInvalid = false;
+try {
+  const saved = JSON.parse(await fs.readFile(camerasFile, 'utf8'));
+  if (!Array.isArray(saved) || saved.some(camera => !camera || typeof camera.id !== 'string'
+    || !/^[0-9a-f-]{36}$/.test(camera.id) || typeof camera.name !== 'string' || !camera.name.trim()
+    || typeof camera.url !== 'string' || typeof camera.username !== 'string')) throw new Error('Invalid cameras');
+  cameras = saved;
+} catch (error) {
+  if (error.code !== 'ENOENT') {
+    camerasFileInvalid = true;
+    console.error('Не удалось прочитать список камер.');
+  }
+}
+if (!cameras.length && settings.url) {
+  cameras = [{ id: randomUUID(), name: 'Камера 1', url: settings.url, username: settings.username }];
+}
 let wanted = false;
 const main = { worker: null, frame: null, frameAt: 0, retryAt: 0, issue: '' };
 const viewer = { ...main, useMainAfterFailure: false };
@@ -485,7 +503,7 @@ export function status() {
   const currentQuality = Boolean(wanted && recordingLive && main.worker.directory === recordingMeasurement.directory);
   const quality = (!wanted || currentQuality) && recordingMeasurement.quality;
   return {
-    version, demo, settings, initialSetup, passwordSet: Boolean(password), wanted, live, storage,
+    version, demo, settings, cameras, initialSetup, passwordSet: Boolean(password), wanted, live, storage,
     recordingQuality: quality ? { ...quality, bytesPerHour: recordingMeasurement.bytesPerHour, current: currentQuality } : null,
     schedule: plan && {
       phase: runningPlan() ? 'recording' : (openPlan(plan) ? 'scheduled' : plan.phase),
@@ -508,6 +526,28 @@ export function status() {
       ? { id: job.id, state: job.state, message: job.message, info: job.info, progress: job.progress }
       : null,
   };
+}
+
+async function saveCamera(body) {
+  if (camerasFileInvalid) throw new RequestError(422, 'Не удалось прочитать список камер. Проверьте файл cameras.json в папке настроек.');
+  const name = typeof body?.name === 'string' ? body.name.trim() : '';
+  if (!name || name.length > 80) throw new RequestError(400, 'Введите название камеры длиной до 80 символов.');
+  if (!settings.url) throw new RequestError(400, 'Укажите адрес камеры.');
+  const id = body.id || randomUUID();
+  if (body.id && !cameras.some(camera => camera.id === id)) throw new RequestError(404, 'Камера не найдена.');
+  if (cameras.some(camera => camera.id !== id && camera.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+    throw new RequestError(409, 'Камера с таким названием уже есть.');
+  }
+  const updated = { id, name, url: settings.url, username: settings.username };
+  const next = cameras.some(camera => camera.id === id)
+    ? cameras.map(camera => camera.id === id ? updated : camera)
+    : [...cameras, updated];
+  await fs.mkdir(dataDirectory, { recursive: true });
+  const staged = camerasFile + '.new';
+  await fs.writeFile(staged, JSON.stringify(next, null, 2) + '\n');
+  await fs.rename(staged, camerasFile);
+  cameras = next;
+  return { id, cameras };
 }
 
 async function writeSettings(updated) {
@@ -547,6 +587,54 @@ async function saveSettings(body) {
   }
   await maintain();
   return status();
+}
+
+let streamSearch;
+async function findCameraStream(body) {
+  if (streamSearch) throw new RequestError(409, 'Поиск потока уже выполняется.');
+  const address = typeof body?.url === 'string' ? body.url.trim() : '';
+  let url;
+  try { url = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(address) ? address : `rtsp://${address}`); }
+  catch { throw new RequestError(400, 'Введите IP-адрес камеры или полный RTSP-адрес.'); }
+  if (!['rtsp:', 'http:', 'https:'].includes(url.protocol) || !url.hostname || url.username || url.password || url.hash) {
+    throw new RequestError(400, 'Введите IP-адрес камеры или полный RTSP-адрес без логина и пароля.');
+  }
+  if (typeof body.username !== 'string' || body.username.length > 200
+    || typeof body.password !== 'string' || body.password.length > 512 || address.length > 2000) {
+    throw new RequestError(400, 'Проверьте адрес, логин и пароль камеры.');
+  }
+  const isRtsp = url.protocol === 'rtsp:';
+  if (!isRtsp) {
+    url = new URL(`rtsp://${url.hostname}`);
+  }
+  if (!url.port) url.port = '554';
+  const accountPassword = body.password || (url.host === (settings.url ? new URL(settings.url).host : '')
+    && body.username.trim() === settings.username ? password : '');
+  const original = (url.pathname && url.pathname !== '/') || url.search ? url.href : null;
+  const candidates = [original, '/live/main', '/streaming/video0'].filter(Boolean).map(candidate => {
+    if (candidate.startsWith('/')) {
+      const next = new URL(`rtsp://${url.host}`);
+      next.pathname = candidate;
+      return next.href;
+    }
+    return candidate;
+  });
+  streamSearch = (async () => {
+    for (const candidate of [...new Set(candidates)]) {
+      try {
+        const output = await runTool('ffprobe', [
+          '-v', 'error', ...cameraInput({ url: candidate, username: body.username.trim() }, accountPassword, false),
+          '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,width,height', '-of', 'json',
+        ], { signal: AbortSignal.timeout(7000), outputLimit: 8192 });
+        const stream = JSON.parse(output).streams?.[0];
+        if (stream?.codec_name && stream.width > 0 && stream.height > 0) {
+          return { url: candidate, width: stream.width, height: stream.height, codec: stream.codec_name };
+        }
+      } catch { /* Try the next known camera path without exposing credentials. */ }
+    }
+    throw new RequestError(422, 'Видеопоток не найден. Проверьте адрес, логин и пароль камеры. Если её адрес потока отличается, укажите его полностью.');
+  })();
+  try { return await streamSearch; } finally { streamSearch = undefined; }
 }
 
 async function savePreviewSettings(body) {
@@ -958,6 +1046,8 @@ async function handle(request, response) {
   if (request.method === 'POST') {
     const body = await readJson(request);
     if (route.pathname === '/api/open-recording-folder') return json(response, 200, await openRecordingFolder());
+    if (route.pathname === '/api/cameras') return json(response, 200, await serialize(() => saveCamera(body)));
+    if (route.pathname === '/api/camera/find-stream') return json(response, 200, await findCameraStream(body));
     if (route.pathname === '/api/settings') return json(response, 200, await serialize(() => saveSettings(body)));
     if (route.pathname === '/api/preview-settings') {
       return json(response, 200, await serialize(() => savePreviewSettings(body)));
