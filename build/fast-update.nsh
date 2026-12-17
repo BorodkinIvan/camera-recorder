@@ -34,37 +34,15 @@
   ${EndIf}
 !macroend
 
-!ifdef MODERN_FAST_INCLUDE
-  !include "${MODERN_FAST_INCLUDE}"
-!endif
-!ifdef LEGACY_FAST_INCLUDE
-  !include "${LEGACY_FAST_INCLUDE}"
+!ifdef FAST_CATALOG_INCLUDE
+  !include "${FAST_CATALOG_INCLUDE}"
 !endif
 
 Function EstimatePackage
   StrCpy $FastMode 0
-  !ifdef FAST_BASE
-    ${If} ${AtLeastWin10}
-      !ifdef MODERN_FAST_INCLUDE
-        StrCpy $FastURL "${modern_FAST_URL}"
-        StrCpy $FastHash "${modern_FAST_HASH}"
-        StrCpy $FastInstallKiB ${modern_FAST_INSTALL_KIB}
-        StrCpy $FastTemporaryKiB ${modern_FAST_TEMP_KIB}
-      !endif
-    ${Else}
-      !ifdef LEGACY_FAST_INCLUDE
-        StrCpy $FastURL "${legacy_FAST_URL}"
-        StrCpy $FastHash "${legacy_FAST_HASH}"
-        StrCpy $FastInstallKiB ${legacy_FAST_INSTALL_KIB}
-        StrCpy $FastTemporaryKiB ${legacy_FAST_TEMP_KIB}
-      !endif
-    ${EndIf}
+  !ifdef FAST_CATALOG_INCLUDE
+    Call ChooseFastVariant
     StrCmp $FastURL "" full
-    IfFileExists "$INSTDIR\CameraRecorder.exe" 0 full
-    ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CameraRecorder" "DisplayVersion"
-    StrCmp $0 "${FAST_BASE}" 0 full
-    ReadRegStr $1 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CameraRecorder" "InstallLocation"
-    StrCmp $1 "$INSTDIR" 0 full
     StrCpy $FastMode 1
 full:
   !endif
@@ -74,18 +52,9 @@ FunctionEnd
 Function SelectPackage
   StrCpy $FastMode 0
   ; Confirm every file once before choosing the download. The welcome estimate uses the registry only.
-  !ifdef FAST_BASE
-    IfFileExists "$INSTDIR\CameraRecorder.exe" 0 full
-    ${If} ${AtLeastWin10}
-      !ifdef MODERN_FAST_INCLUDE
-        Call CheckBase_modern
-      !endif
-    ${Else}
-      !ifdef LEGACY_FAST_INCLUDE
-        Call CheckBase_legacy
-      !endif
-    ${EndIf}
-full:
+  !ifdef FAST_CATALOG_INCLUDE
+    Call ChooseFastVariant
+    Call CheckSelectedFast
   !endif
   Call SetPackageSize
 FunctionEnd
@@ -100,15 +69,9 @@ Function ApplyFastUpdate
   IfErrors done
   CreateDirectory "$UpdateStage"
   IfErrors done
-  ${If} ${AtLeastWin10}
-    !ifdef MODERN_FAST_INCLUDE
-      Call ApplyFast_modern
-    !endif
-  ${Else}
-    !ifdef LEGACY_FAST_INCLUDE
-      Call ApplyFast_legacy
-    !endif
-  ${EndIf}
+  !ifdef FAST_CATALOG_INCLUDE
+    Call ApplySelectedFast
+  !endif
 done:
 FunctionEnd
 

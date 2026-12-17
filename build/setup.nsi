@@ -12,6 +12,7 @@ ShowInstDetails show
 !include "WinVer.nsh"
 !include "x64.nsh"
 !addplugindir /x86-unicode "${PLUGINS}"
+!define CAMERA_UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\CameraRecorder"
 
 Var BuildUrl
 Var BuildHash
@@ -24,6 +25,7 @@ Var TemporaryMiB
 Var FullInstallKiB
 Var FullTemporaryKiB
 Var FastMode
+Var FastKind
 Var FastURL
 Var FastHash
 Var FastInstallKiB

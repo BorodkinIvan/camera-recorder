@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { buildFastUpdate, readUpdateBase } from './fast-update.mjs';
+import { buildFastUpdate, readUpdateBases, writeFastCatalog } from './fast-update.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(import.meta.url);
@@ -129,13 +129,14 @@ async function mediaSizes(url, name, hash) {
   };
 }
 
-const [electronZips, [nsis, nsisPlugins], updateBase] = await Promise.all([
-  Promise.all(variants.map(electronArchive)), nsisTools(), readUpdateBase(version, releaseRoot),
+const [electronZips, [nsis, nsisPlugins], updateBases] = await Promise.all([
+  Promise.all(variants.map(electronArchive)), nsisTools(), readUpdateBases(version, releaseRoot),
 ]);
 const versionedSetup = `CameraRecorder-Setup-${version}.exe`;
 const defines = { VERSION: version, SETUP_FILE: path.join(output, versionedSetup),
   PLUGINS: path.join(nsisPlugins, 'plugins', 'x86-unicode') };
 const files = [versionedSetup, 'CameraRecorder-Setup.exe'];
+const fastUpdates = [];
 const makensis = path.join(nsis, 'Bin', 'makensis.exe');
 defines.DISK_SPACE_HELPER = path.join(staging, 'CameraRecorder-DiskSpace.exe');
 run(makensis, [`/DDISK_SPACE_HELPER=${defines.DISK_SPACE_HELPER}`, 'disk-space.nsi'], path.join(root, 'build'));
@@ -176,18 +177,22 @@ for (const [index, variant] of variants.entries()) {
   defines[`${prefix}_INSTALL_KIB`] = sizeInKiB(runtimeBytes + media.installed);
   defines[`${prefix}_TEMP_KIB`] = sizeInKiB(runtimeBytes + (await stat(archive)).size + media.temporary);
 
-  if (updateBase) {
+  for (const updateBase of updateBases) {
     const fast = await buildFastUpdate({ base: updateBase, payload, variant, unpacked, media, staging, output,
       releaseUrl, sevenZip, run, sha256, checkedDownload }).catch(error => {
       console.warn(`No fast update for ${variant.label}: ${error.message}`);
       return null;
     });
     if (fast) {
-      defines.FAST_BASE = updateBase.version;
-      defines[`${prefix}_FAST_INCLUDE`] = fast.instructions;
+      fastUpdates.push(fast);
       files.push(fast.name);
     }
   }
+}
+
+if (fastUpdates.length) {
+  defines.FAST_CATALOG_INCLUDE = path.join(staging, 'fast-catalog.nsh');
+  await writeFastCatalog(defines.FAST_CATALOG_INCLUDE, fastUpdates);
 }
 
 for (const file of ['ffmpeg.exe', 'ffprobe.exe', 'LICENSE']) releaseFiles.add(`resources\\ffmpeg\\${file}`);

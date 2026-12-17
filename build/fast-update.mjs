@@ -5,13 +5,20 @@ const blockSize = 64 * 1024;
 const executable = 'CameraRecorder.exe';
 const limit = 8 * 2 ** 20;
 
-export async function readUpdateBase(version, releaseRoot) {
-  const [major, minor, patch] = version.split('.').map(Number);
-  const baseVersion = process.env.CAMERA_UPDATE_FROM ?? (patch ? `${major}.${minor}.${patch - 1}` : '');
-  if (!baseVersion) return null;
-  if (!/^\d+\.\d+\.\d+$/.test(baseVersion) || baseVersion === version) {
-    throw new Error('CAMERA_UPDATE_FROM must name a different numeric release version.');
-  }
+function versionParts(value) {
+  if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value)) return null;
+  const parts = value.split('.').map(Number);
+  return parts.every(Number.isSafeInteger) ? parts : null;
+}
+
+export function isOlderVersion(candidate, current) {
+  const before = versionParts(candidate);
+  const after = versionParts(current);
+  if (!before || !after) return false;
+  return (before.map((part, index) => part - after[index]).find(value => value !== 0) ?? 0) < 0;
+}
+
+async function readUpdateBase(baseVersion, releaseRoot) {
   const url = `${releaseRoot}/v${baseVersion}`;
   try {
     const response = await fetch(`${url}/SHA256SUMS.txt`, { signal: AbortSignal.timeout(15_000) });
@@ -25,6 +32,36 @@ export async function readUpdateBase(version, releaseRoot) {
     console.warn(`No fast update from ${baseVersion}: ${error.message}`);
     return null;
   }
+}
+
+export async function readUpdateBases(version, releaseRoot) {
+  const configured = process.env.CAMERA_UPDATE_FROM;
+  let candidates;
+  if (configured !== undefined) {
+    candidates = configured.split(',').map(value => value.trim()).filter(Boolean);
+    if (candidates.some(value => !isOlderVersion(value, version))) {
+      throw new Error('CAMERA_UPDATE_FROM must contain older numeric release versions, separated by commas.');
+    }
+  } else {
+    candidates = [];
+    for (let page = 1; ; page++) {
+      const response = await fetch(`https://api.github.com/repos/BorodkinIvan/camera-recorder/releases?per_page=100&page=${page}`, {
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'CameraRecorder-build' },
+        signal: AbortSignal.timeout(25_000),
+      });
+      if (!response.ok) throw new Error(`Could not list previous releases: HTTP ${response.status}`);
+      const releases = await response.json();
+      if (!Array.isArray(releases)) throw new Error('Invalid previous release list.');
+      for (const release of releases) {
+        const baseVersion = /^v(.+)$/.exec(release.tag_name ?? '')?.[1];
+        if (!release.draft && !release.prerelease && isOlderVersion(baseVersion ?? '', version)
+          && release.assets?.some(asset => asset.name === 'SHA256SUMS.txt')) candidates.push(baseVersion);
+      }
+      if (releases.length < 100) break;
+    }
+  }
+  const bases = await Promise.all([...new Set(candidates)].map(value => readUpdateBase(value, releaseRoot)));
+  return bases.filter(Boolean);
 }
 
 async function bundleFiles(folder, relative = '') {
@@ -68,7 +105,7 @@ export async function buildFastUpdate({ base, payload, variant, unpacked, media,
   sevenZip, run, sha256, checkedDownload }) {
   const expected = base?.hashes.get(payload);
   if (!expected) return null;
-  const folder = path.join(staging, `update-${variant.id}`);
+  const folder = path.join(staging, `update-${variant.id}-${base.version}`);
   const previous = path.join(folder, `base-${expected.slice(0, 12)}`);
   const changes = path.join(folder, 'changes');
   await Promise.all([mkdir(previous, { recursive: true }), mkdir(changes, { recursive: true })]);
@@ -123,7 +160,7 @@ export async function buildFastUpdate({ base, payload, variant, unpacked, media,
   run(sevenZip, ['a', '-t7z', '-m0=LZMA2', '-mx=5', '-mmt=2', archive, ...members], changes);
   const temporaryBytes = (await stat(archive)).size + bytes;
   const instructions = path.join(folder, 'fast.nsh');
-  const family = variant.id;
+  const family = `${variant.id}_${base.version.replaceAll('.', '_')}`;
   await writeFile(instructions, [
     `!define ${family}_FAST_URL "${releaseUrl}/${name}"`,
     `!define ${family}_FAST_HASH "${await sha256(archive)}"`,
@@ -154,5 +191,37 @@ export async function buildFastUpdate({ base, payload, variant, unpacked, media,
     'FunctionEnd',
     '',
   ].join('\n'));
-  return { name, instructions };
+  return { name, instructions, family, version: base.version, variant: variant.id };
+}
+
+export async function writeFastCatalog(file, updates) {
+  const lines = [...updates.map(update => `!include "${update.instructions}"`), '',
+    'Function ChooseFastVariant',
+    '  StrCpy $FastKind ""',
+    '  StrCpy $FastURL ""',
+    '  IfFileExists "$INSTDIR\\CameraRecorder.exe" 0 done',
+    '  ReadRegStr $0 HKCU "${CAMERA_UNINSTALL_KEY}" "DisplayVersion"',
+    '  ReadRegStr $1 HKCU "${CAMERA_UNINSTALL_KEY}" "InstallLocation"',
+    '  StrCmp $1 "$INSTDIR" 0 done',
+    '  ${If} ${AtLeastWin10}'];
+  for (const update of updates.filter(item => item.variant === 'modern')) lines.push(...selectionLines(update));
+  lines.push('  ${Else}');
+  for (const update of updates.filter(item => item.variant === 'legacy')) lines.push(...selectionLines(update));
+  lines.push('  ${EndIf}', 'done:', 'FunctionEnd', '', 'Function CheckSelectedFast');
+  for (const update of updates) lines.push(`  ${'${If}'} $FastKind == "${update.family}"`,
+    `    Call CheckBase_${update.family}`, `  ${'${EndIf}'}`);
+  lines.push('FunctionEnd', '', 'Function ApplySelectedFast');
+  for (const update of updates) lines.push(`  ${'${If}'} $FastKind == "${update.family}"`,
+    `    Call ApplyFast_${update.family}`, `  ${'${EndIf}'}`);
+  lines.push('FunctionEnd', '');
+  await writeFile(file, lines.join('\n'));
+}
+
+function selectionLines(update) {
+  const { family, version } = update;
+  return [`    ${'${If}'} $0 == "${version}"`, `      StrCpy $FastKind "${family}"`,
+    `      StrCpy $FastURL "${'${'}${family}_FAST_URL}"`,
+    `      StrCpy $FastHash "${'${'}${family}_FAST_HASH}"`,
+    `      StrCpy $FastInstallKiB ${'${'}${family}_FAST_INSTALL_KIB}`,
+    `      StrCpy $FastTemporaryKiB ${'${'}${family}_FAST_TEMP_KIB}`, `    ${'${EndIf}'}`];
 }
