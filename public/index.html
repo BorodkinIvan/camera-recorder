@@ -46,7 +46,7 @@
               <span class="badge live-badge" id="live-badge" hidden><i></i>В эфире</span>
             </div>
             <fieldset class="preview-controls" id="preview-fields" disabled hidden>
-              <label>Ширина, пикс.
+              <label>Ширина до, пикс.
                 <select id="preview-width">
                   <option value="320">320</option>
                   <option value="640">640</option>
@@ -67,6 +67,9 @@
               </label>
             </fieldset>
             <div class="playback-date" id="archive-date-controls" hidden>
+              <label id="archive-scope-label" hidden>Архив
+                <select id="archive-scope"><option value="camera">Выбранная камера</option><option value="legacy">Старый архив</option></select>
+              </label>
               <div class="archive-calendar" id="archive-calendar">
                 <button class="button subtle" type="button" id="archive-date-toggle" aria-controls="archive-calendar-panel" aria-expanded="false">
                   <span id="archive-date-label">Выбрать день</span><span aria-hidden="true">▾</span>
@@ -121,6 +124,7 @@
                 <button class="button subtle" id="live-region-zoom" type="button">Увеличить</button>
                 <button class="text-button" id="live-region-cancel" type="button">Отменить выделение</button>
               </div>
+              <span class="help" id="live-resolution" hidden></span>
               <div class="quick-camera">
                 <label for="quick-camera">Камера</label>
                 <select id="quick-camera" aria-describedby="quick-camera-help" disabled><option value="">Текущая камера</option></select>
@@ -205,12 +209,14 @@
           </div>
           <div class="archive-content">
             <progress id="used" value="0" max="1" aria-label="Занято в архиве"></progress>
+            <p class="help" id="archive-limits-help">Общий размер новых записей всех камер. Данные ниже — для выбранного архива.</p>
             <div class="archive-dates">
               <div><span>Начало архива</span><strong id="archive-first">—</strong></div>
               <div><span>Конец архива</span><strong id="archive-last">—</strong></div>
               <div><span>Общая длительность</span><strong id="archive-duration">—</strong></div>
               <div><span>Видеофайлы</span><strong id="archive-count">0</strong></div>
             </div>
+            <p class="help" id="legacy-binding-info" hidden><span id="legacy-binding-description"></span> <button class="text-button" id="legacy-binding-open" type="button">Изменить</button></p>
           </div>
         </section>
         <details class="panel panel-disclosure" id="settings-panel" aria-labelledby="settings-title">
@@ -225,6 +231,7 @@
                 <button class="button subtle" id="open-recording-folder" type="button"
                   title="Открыть сохранённую папку записи в Проводнике" disabled>Открыть</button>
               </div>
+              <p class="help" id="folder-schedule-note" hidden>Отмените запись по расписанию, чтобы изменить папку.</p>
             </div>
             <fieldset id="settings-fields" disabled>
               <div class="form-pair">
@@ -236,33 +243,40 @@
                 </label>
               </div>
               <p class="help" id="segment-note">При заполнении архива старые записи удаляются.</p>
-              <details id="connection">
-                <summary>Подключение к камере</summary>
-                <div class="connection-fields">
-                  <label>Сохранённые камеры
-                    <select id="saved-camera"><option value="">Новая камера</option></select>
-                  </label>
-                  <label>Название камеры
-                    <input id="camera-name" type="text" maxlength="80" placeholder="Например, Склад" autocomplete="off">
-                  </label>
-                  <label>IP камеры или адрес RTSP
-                    <input id="url" type="text" placeholder="192.168.1.100" spellcheck="false" autocapitalize="off">
-                  </label>
-                  <div class="form-pair">
-                    <label>Логин
-                      <input id="username" type="text" spellcheck="false" autocomplete="off">
-                    </label>
-                    <label>Пароль
-                      <input id="password" type="password" autocomplete="off" placeholder="Введите пароль">
-                    </label>
-                  </div>
-                  <button class="button subtle" id="find-camera-stream" type="button">Найти видеопоток</button>
-                  <p class="help" id="find-camera-feedback" role="status" hidden></p>
-                </div>
-              </details>
             </fieldset>
             <div class="settings-actions">
               <button class="button primary" id="save-settings" type="submit" disabled>Сохранить настройки</button>
+            </div>
+          </form>
+        </details>
+        <details class="panel panel-disclosure" id="connection-panel" aria-labelledby="connection-title">
+          <summary class="heading"><h2 id="connection-title">Подключение камер</h2></summary>
+          <form id="camera-form" class="panel-form">
+            <p class="help" id="camera-schedule-note" hidden>Отмените запись по расписанию, чтобы изменить камеру.</p>
+            <fieldset id="camera-fields" disabled>
+              <label>Сохранённые камеры
+                <select id="saved-camera"><option value="">Новая камера</option></select>
+              </label>
+              <label>Название камеры
+                <input id="camera-name" type="text" maxlength="80" placeholder="Например, Склад" autocomplete="off">
+              </label>
+              <label>IP камеры или адрес RTSP
+                <input id="url" type="text" placeholder="192.168.1.100" spellcheck="false" autocapitalize="off">
+              </label>
+              <label class="camera-confirm" id="camera-url-confirm" hidden><input type="checkbox" id="confirm-same-camera"> Это та же камера, её адрес изменился. Все записи относятся к ней.</label>
+              <div class="form-pair">
+                <label>Логин
+                  <input id="username" type="text" spellcheck="false" autocomplete="off">
+                </label>
+                <label>Пароль
+                  <input id="password" type="password" autocomplete="off" placeholder="Введите пароль">
+                </label>
+              </div>
+              <button class="button subtle" id="find-camera-stream" type="button">Найти видеопоток</button>
+              <p class="help" id="find-camera-feedback" role="status" hidden></p>
+            </fieldset>
+            <div class="settings-actions">
+              <button class="button primary" id="save-camera" type="submit" disabled>Сохранить камеру</button>
               <a class="button subtle" id="camera-settings" target="_blank" rel="noopener noreferrer"
                 aria-label="Настройки камеры в новой вкладке" hidden>
                 Настройки камеры <span aria-hidden="true">↗</span>
@@ -274,6 +288,9 @@
           <summary class="heading"><h2 id="export-title">Выгрузка видео</h2></summary>
           <form id="export-form" class="panel-form">
             <fieldset id="export-fields" disabled>
+              <label id="export-scope-label" hidden>Архив для выгрузки
+                <select id="export-scope"><option value="camera">Выбранная камера</option><option value="legacy">Старый архив</option></select>
+              </label>
               <div class="range-shortcuts">
                 <button class="text-button" id="recent-range" type="button">Последние 15 минут</button>
                 <button class="text-button" id="fill-range" type="button" disabled>Весь архив</button>
@@ -326,6 +343,16 @@
       </div>
     </div>
   </main>
+  <dialog class="schedule-dialog camera-password-dialog" id="legacy-binding-dialog" aria-labelledby="legacy-binding-title">
+    <form id="legacy-binding-form">
+      <div class="schedule-heading"><h2 id="legacy-binding-title">Старые записи</h2></div>
+      <p class="help">К какой камере отнести записи, сделанные до обновления? Если в них есть видео с разных камер или вы не уверены, оставьте старый архив отдельно.</p>
+      <p class="help">Файлы останутся на месте и не будут автоматически удаляться по лимиту архива. Привязку можно изменить в разделе «Архив».</p>
+      <label>Старый архив<select id="legacy-binding-camera" required><option value="">Выберите вариант</option><option value="separate">Оставить отдельно</option></select></label>
+      <p class="range-error" id="legacy-binding-error" role="alert" hidden></p>
+      <div class="camera-password-actions"><button class="button subtle" id="legacy-binding-later" type="button">Позже</button><button class="button primary" type="submit">Сохранить</button></div>
+    </form>
+  </dialog>
   <dialog class="schedule-dialog camera-password-dialog" id="camera-password-dialog" aria-labelledby="camera-password-title">
     <form id="camera-password-form">
       <div class="schedule-heading"><h2 id="camera-password-title">Пароль камеры</h2></div>

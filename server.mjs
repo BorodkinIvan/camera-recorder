@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { spawn } from 'node:child_process';
 import { cameraInput, capture, measureDiskRate, measureRecording, runTool } from './media.mjs';
-import { archivePath, exportMp4, inventory, newSession, playbackMp4, rotate, segmentLimit, snapshot, summarize } from './archive.mjs';
+import { archivePath, exportMp4, inventory, inventoryCameras, newSession, playbackMp4, rotate, segmentLimit, snapshot, summarize } from './archive.mjs';
 import { belongsToPlan, defaultPlanFolder, freeDiskBytes, hourMs, hoursRate, openPlan, planDestination, planEstimate, planRange, readPlan, writePlan } from './schedule.mjs';
 
 const project = path.dirname(fileURLToPath(import.meta.url));
@@ -21,6 +21,8 @@ const origin = `http://${host}`;
 const dataDirectory = path.resolve(process.env.CAMERA_DATA_DIR || path.join(project, demo ? 'state-demo' : 'state'));
 const settingsFile = path.join(dataDirectory, 'settings.json');
 const camerasFile = path.join(dataDirectory, 'cameras.json');
+const credentialsFile = path.join(dataDirectory, 'camera-credentials.bin');
+const legacyBindingsFile = path.join(dataDirectory, 'legacy-archive-bindings.json');
 const profileRecordingFolder = path.join(dataDirectory, 'Записи');
 const planFile = path.join(dataDirectory, 'schedule.json');
 const exportSizeFile = path.join(dataDirectory, 'export-size.json');
@@ -74,9 +76,12 @@ function validate(raw) {
   if (!Number.isInteger(seconds) || seconds < 5 || seconds > 3600) {
     throw new RequestError(400, 'Длительность файла должна быть от 5 до 3 600 секунд.');
   }
+  if (raw.cameraId != null && raw.cameraId !== '' && !/^[0-9a-f-]{36}$/.test(raw.cameraId)) {
+    throw new RequestError(400, 'Недопустимый идентификатор камеры.');
+  }
   return {
     url: url?.href ?? '', username: username.trim(), folder: path.resolve(folder), maxBytes, seconds,
-    preview: validatePreview(raw.preview ?? defaultPreview),
+    preview: validatePreview(raw.preview ?? defaultPreview), cameraId: raw.cameraId || '',
   };
 }
 
@@ -119,8 +124,9 @@ await Promise.all(['ffmpeg', 'ffprobe'].map(command => runTool(command, ['-versi
 
 let password = '';
 const sessionPasswords = new Map();
-function accountKey(url, username) {
-  return url ? `${new URL(url).host}\n${username}` : '';
+function fallbackCameraId(url, username) {
+  const hash = createHash('sha256').update(JSON.stringify([url, username])).digest('hex');
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-${hash.slice(12, 16)}-${hash.slice(16, 20)}-${hash.slice(20, 32)}`;
 }
 let cameras = [];
 let camerasFileInvalid = false;
@@ -137,7 +143,85 @@ try {
   }
 }
 if (!cameras.length && settings.url) {
-  cameras = [{ id: randomUUID(), name: 'Камера 1', url: settings.url, username: settings.username }];
+  cameras = [{ id: settings.cameraId || fallbackCameraId(settings.url, settings.username), name: 'Камера 1', url: settings.url, username: settings.username }];
+}
+settings.cameraId ||= cameras.find(camera => camera.url === settings.url && camera.username === settings.username)?.id
+  || fallbackCameraId(settings.url, settings.username);
+let legacyBindings = {};
+let legacyBindingsIssue = '';
+try {
+  legacyBindings = JSON.parse(await fs.readFile(legacyBindingsFile, 'utf8'));
+  if (!legacyBindings || typeof legacyBindings !== 'object' || Array.isArray(legacyBindings)
+    || Object.entries(legacyBindings).some(([key, value]) => !/^[0-9a-f]{64}$/.test(key)
+      || (value !== '' && !/^[0-9a-f-]{36}$/.test(value)))) throw new Error('Invalid bindings');
+} catch (error) {
+  if (error.code !== 'ENOENT') {
+    legacyBindings = {};
+    legacyBindingsIssue = 'Не удалось прочитать привязку старого архива. Старые записи сохранены отдельно.';
+  }
+}
+function legacyFolderKey() {
+  const folder = process.platform === 'win32' ? settings.folder.toLocaleLowerCase() : settings.folder;
+  return createHash('sha256').update(folder).digest('hex');
+}
+function legacyBinding() {
+  const key = legacyFolderKey();
+  return { pending: !Object.prototype.hasOwnProperty.call(legacyBindings, key), cameraId: legacyBindings[key] || '' };
+}
+
+async function bindLegacyArchive(body) {
+  if (legacyBindingsIssue) throw new RequestError(422, legacyBindingsIssue);
+  const cameraId = body?.cameraId;
+  if (typeof cameraId !== 'string' || (cameraId !== '' && !cameras.some(camera => camera.id === cameraId))) {
+    throw new RequestError(400, 'Выберите сохранённую камеру или оставьте старый архив отдельно.');
+  }
+  const next = { ...legacyBindings, [legacyFolderKey()]: cameraId };
+  await fs.mkdir(dataDirectory, { recursive: true });
+  const staged = legacyBindingsFile + '.new';
+  await fs.writeFile(staged, JSON.stringify(next, null, 2) + '\n');
+  await fs.rename(staged, legacyBindingsFile);
+  legacyBindings = next;
+  await scan();
+  return status();
+}
+let safeStorage;
+let credentialsIssue = '';
+if (process.versions.electron && !demo) {
+  try {
+    ({ safeStorage } = await import('electron'));
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('Encryption unavailable');
+    const encrypted = await fs.readFile(credentialsFile).catch(error => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (encrypted) {
+      const saved = JSON.parse(safeStorage.decryptString(encrypted));
+      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) throw new Error('Invalid credentials');
+      for (const [id, secret] of Object.entries(saved)) {
+        if (!/^[0-9a-f-]{36}$/.test(id) || typeof secret !== 'string' || secret.length > 512) throw new Error('Invalid credentials');
+        sessionPasswords.set(id, secret);
+      }
+    }
+    password = sessionPasswords.get(settings.cameraId) ?? '';
+  } catch {
+    safeStorage = undefined;
+    credentialsIssue = 'Не удалось открыть защищённое хранилище паролей. Пароли в этом сеансе не сохраняются.';
+  }
+}
+
+async function savePassword(id, secret) {
+  if (!safeStorage) return;
+  const next = Object.fromEntries(sessionPasswords);
+  next[id] = secret;
+  try {
+    const encrypted = safeStorage.encryptString(JSON.stringify(next));
+    await fs.mkdir(dataDirectory, { recursive: true });
+    const staged = credentialsFile + '.new';
+    await fs.writeFile(staged, encrypted);
+    await fs.rename(staged, credentialsFile);
+  } catch {
+    throw new RequestError(500, 'Не удалось сохранить пароль в защищённом хранилище Windows. Настройки не изменены.');
+  }
 }
 let wanted = false;
 const main = { worker: null, frame: null, frameAt: 0, retryAt: 0, issue: '' };
@@ -145,6 +229,7 @@ const viewer = { ...main, useMainAfterFailure: false };
 let previewAt = 0;
 let archiveIssue = '';
 let storage = summarize({ clips: [], overhead: 0 });
+let legacyStorage = summarize({ clips: [], overhead: 0 });
 let recordingMeasurement = {};
 let plan = await readPlan(planFile);
 let runningPlanId;
@@ -194,7 +279,8 @@ async function startWorker(slot) {
   }
   const recording = slot === main;
   const scheduled = recording ? runningPlan() : null;
-  const directory = recording ? await newSession(scheduled?.destination ?? settings.folder, scheduled?.id) : undefined;
+  const directory = recording ? await newSession(scheduled?.destination ?? settings.folder, scheduled?.id,
+    scheduled ? planCameraId(scheduled) : settings.cameraId) : undefined;
   const url = recording ? settings.url : viewerUrl();
   const quality = settings.preview;
   const current = { directory, opened: Date.now(), quality, url };
@@ -225,7 +311,7 @@ async function startWorker(slot) {
 
 async function scan(enforce = false) {
   const active = main.worker?.directory;
-  const archive = await inventory(settings.folder, active);
+  const archive = await inventoryCameras(settings.folder, active);
   if (enforce) {
     const headroom = active ? Math.min(1_500_000, settings.maxBytes * 0.1) : 0;
     const scheduled = runningPlan();
@@ -233,9 +319,20 @@ async function scan(enforce = false) {
       await rotate(archive, settings.maxBytes - headroom, active, scheduled ? clip => belongsToPlan(clip, scheduled) : undefined);
     }
   }
-  storage = summarize(archive);
+  const selected = await inventory(settings.folder, active, settings.cameraId);
+  const legacy = await inventory(settings.folder, undefined, null, true);
+  if (legacyBinding().cameraId === settings.cameraId) {
+    selected.clips.push(...legacy.clips);
+    selected.clips.sort((a, b) => a.start - b.start || a.file.localeCompare(b.file));
+  }
+  storage = { ...summarize(selected), bytes: summarize(archive).bytes };
+  legacyStorage = summarize(legacy);
   archiveIssue = '';
-  return archive;
+  return selected;
+}
+
+function planCameraId(scheduled) {
+  return scheduled.started && scheduled.archiveCameraId === undefined ? null : (scheduled.archiveCameraId || settings.cameraId);
 }
 
 function updateRecordingQuality(archive) {
@@ -362,7 +459,7 @@ async function createPlan(body) {
   await setPlan({
     id: randomUUID(), phase: 'scheduled', start: quote.start, end: quote.end,
     folderName: quote.folderName, destination: quote.destination, rate: quote.rate,
-    total: quote.total, required: quote.required, key: planSettingsKey(), requiresPassword: Boolean(password),
+    total: quote.total, required: quote.required, key: planSettingsKey(), requiresPassword: Boolean(password), archiveCameraId: settings.cameraId,
   });
   if (body.start === null) await maintain();
   return status();
@@ -378,7 +475,7 @@ async function finishPlan(phase, message) {
   let bytes = scheduled.started ? (scheduled.bytes ?? planBytes) : 0;
   let rate = scheduled.rate;
   if (scheduled.started) {
-    const archive = await inventory(scheduled.destination).catch(() => null);
+    const archive = await inventory(scheduled.destination, undefined, planCameraId(scheduled)).catch(() => null);
     if (archive) {
       const clips = archive.clips.filter(clip => belongsToPlan(clip, scheduled));
       bytes = clips.reduce((total, clip) => total + clip.size, 0);
@@ -405,7 +502,7 @@ async function maintainPlan(now) {
     // Keep an already-started legacy plan together with the files it has written.
     const folderName = plan.folderName ?? (plan.started ? null : defaultPlanFolder(plan.start));
     const quote = await estimatePlan({ ...plan, folderName, start: now }, plan.rate);
-    const previous = plan.started ? recordedPlanBytes(await inventory(quote.destination), plan) : 0;
+    const previous = plan.started ? recordedPlanBytes(await inventory(quote.destination, undefined, planCameraId(plan)), plan) : 0;
     const problem = estimateError(quote);
     if (problem) throw new Error(problem);
     if (folderName === null && previous + quote.required > settings.maxBytes) {
@@ -447,7 +544,8 @@ async function maintain() {
     const worker = main.worker;
     const archive = await scan(wanted);
     const scheduled = runningPlan();
-    const recordingArchive = scheduled?.folderName ? await inventory(scheduled.destination, main.worker?.directory) : archive;
+    const recordingArchive = scheduled && (scheduled.folderName || planCameraId(scheduled) === null)
+      ? await inventory(scheduled.destination, main.worker?.directory, planCameraId(scheduled)) : archive;
     updateRecordingProgress(recordingArchive, worker);
     if (scheduled) {
       planBytes = recordedPlanBytes(recordingArchive, scheduled);
@@ -467,7 +565,9 @@ async function maintain() {
       main.retryAt = Date.now() + 4000;
     }
     if (wanted && !main.worker && Date.now() >= main.retryAt) await startWorker(main);
-    updateRecordingQuality(recordingArchive);
+    const qualityArchive = scheduled?.folderName ? recordingArchive
+      : await inventory(settings.folder, main.worker?.directory, settings.cameraId);
+    updateRecordingQuality(qualityArchive);
   } catch {
     if (runningPlan()) await finishPlan('failed', 'Папка записи или проверка места на диске недоступны.');
     else {
@@ -507,7 +607,8 @@ export function status() {
   const currentQuality = Boolean(wanted && recordingLive && main.worker.directory === recordingMeasurement.directory);
   const quality = (!wanted || currentQuality) && recordingMeasurement.quality;
   return {
-    version, demo, settings, cameras, initialSetup, passwordSet: Boolean(password), wanted, live, storage,
+    version, demo, settings, cameras, initialSetup, passwordSet: Boolean(password), wanted, live, storage, legacyStorage,
+    legacyBinding: legacyBinding(), legacyBindingsIssue, credentialsIssue,
     recordingQuality: quality ? { ...quality, bytesPerHour: recordingMeasurement.bytesPerHour, current: currentQuality } : null,
     schedule: plan && {
       phase: runningPlan() ? 'recording' : (openPlan(plan) ? 'scheduled' : plan.phase),
@@ -527,7 +628,7 @@ export function status() {
     exportSizeRatio: exportSizing?.key === planSettingsKey() && Number.isFinite(exportSizing.ratio) && exportSizing.ratio > 0
       ? exportSizing.ratio : null,
     export: job && !job.discarded
-      ? { id: job.id, state: job.state, message: job.message, info: job.info, progress: job.progress }
+      ? { id: job.id, state: job.state, message: job.message, info: job.info, progress: job.progress, archiveLabel: job.archiveLabel }
       : null,
   };
 }
@@ -537,7 +638,7 @@ async function saveCamera(body) {
   const name = typeof body?.name === 'string' ? body.name.trim() : '';
   if (!name || name.length > 80) throw new RequestError(400, 'Введите название камеры длиной до 80 символов.');
   if (!settings.url) throw new RequestError(400, 'Укажите адрес камеры.');
-  const id = body.id || randomUUID();
+  const id = body.id || settings.cameraId;
   if (body.id && !cameras.some(camera => camera.id === id)) throw new RequestError(404, 'Камера не найдена.');
   if (cameras.some(camera => camera.id !== id && camera.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
     throw new RequestError(409, 'Камера с таким названием уже есть.');
@@ -568,8 +669,21 @@ async function saveSettings(body) {
   if (typeof body.password !== 'string' || body.password.length > 512) {
     throw new RequestError(400, 'Проверьте длину пароля.');
   }
-  const sameAccount = (updated.url ? new URL(updated.url).host : '') === (settings.url ? new URL(settings.url).host : '')
-    && updated.username === settings.username;
+  updated.cameraId ||= cameras.find(camera => camera.url === updated.url && camera.username === updated.username)?.id
+    || fallbackCameraId(updated.url, updated.username);
+  if (openPlan(plan) && (updated.cameraId !== settings.cameraId || updated.url !== settings.url
+    || updated.username !== settings.username || updated.folder !== settings.folder)) {
+    throw new RequestError(409, 'Сначала отмените запись по расписанию, чтобы изменить камеру или папку записи.');
+  }
+  const previousCamera = cameras.find(camera => camera.id === updated.cameraId);
+  if (previousCamera && previousCamera.url !== updated.url) {
+    const recorded = await inventory(settings.folder, undefined, updated.cameraId, true);
+    if ((recorded.clips.length || legacyBinding().cameraId === updated.cameraId) && body.confirmSameCamera !== true) {
+      throw new RequestError(409, 'У этой камеры уже есть архив. Если это другая камера, выберите «Новая камера». Если адрес изменился у той же камеры, подтвердите это под полем адреса.');
+    }
+  }
+  const sameAccount = updated.cameraId === settings.cameraId && updated.url === settings.url && updated.username === settings.username;
+  const nextPassword = body.password || (sameAccount ? password : sessionPasswords.get(updated.cameraId) ?? '');
   try {
     const directory = await archivePath(updated.folder, true);
     if (initialSetup) {
@@ -577,14 +691,16 @@ async function saveSettings(body) {
       await fs.rmdir(probe);
     }
     updated.folder = await fs.realpath(updated.folder);
-    await writeSettings(updated);
   } catch {
     throw new RequestError(400, 'Не удалось открыть выбранную папку или сохранить настройки. Проверьте права доступа.');
   }
+  if (body.password) await savePassword(updated.cameraId, body.password);
+  try { await writeSettings(updated); }
+  catch { throw new RequestError(400, 'Не удалось сохранить настройки. Проверьте права доступа.'); }
   await Promise.all([closeWorker(main), closeWorker(viewer)]);
   settings = updated;
-  password = body.password || (sameAccount ? password : '');
-  if (settings.url && (password || demo)) sessionPasswords.set(accountKey(settings.url, settings.username), password);
+  password = nextPassword;
+  if (settings.url && (password || demo)) sessionPasswords.set(settings.cameraId, password);
   viewer.useMainAfterFailure = false;
   for (const slot of [main, viewer]) {
     slot.issue = '';
@@ -600,13 +716,13 @@ async function switchCamera(body) {
   const camera = cameras.find(item => item.id === body?.id);
   if (!camera) throw new RequestError(404, 'Камера не найдена.');
   if (camera.url === settings.url && camera.username === settings.username) return { state: status() };
-  const key = accountKey(camera.url, camera.username);
+  const key = camera.id;
   if (body.password === undefined && !sessionPasswords.has(key) && !demo) return { passwordRequired: true };
   if (body.password !== undefined && (typeof body.password !== 'string' || body.password.length > 512)) {
     throw new RequestError(400, 'Проверьте длину пароля.');
   }
   const secret = body.password ?? sessionPasswords.get(key) ?? '';
-  const next = await saveSettings({ ...settings, url: camera.url, username: camera.username, password: secret });
+  const next = await saveSettings({ ...settings, cameraId: camera.id, url: camera.url, username: camera.username, password: secret });
   sessionPasswords.set(key, secret);
   return { state: next };
 }
@@ -694,7 +810,7 @@ async function setRecording(enabled) {
     try { await archivePath(settings.folder, true); } catch {
       throw new RequestError(400, 'Невозможно создать архив в указанной папке.');
     }
-    const archive = await scan();
+    const archive = await inventoryCameras(settings.folder);
     await rotate(archive, settings.maxBytes, null);
     await startWorker(main);
     wanted = true;
@@ -810,13 +926,19 @@ function availableClip(clip) {
   return clip.closed && clip.size >= 188;
 }
 
-async function archiveMonth(month) {
+async function archiveForScope(scope) {
+  if (scope === 'legacy') return inventory(settings.folder, undefined, null, true);
+  if (scope && scope !== 'camera') throw new RequestError(400, 'Выберите архив камеры.');
+  return scan();
+}
+
+async function archiveMonth(month, scope) {
   const start = archiveDate(`${month}-01`);
   if (!Number.isFinite(start)) throw new RequestError(400, 'Выберите месяц архива.');
   const next = new Date(`${month}-01T00:00:00Z`);
   next.setUTCMonth(next.getUTCMonth() + 1);
   const end = next.getTime() - 3 * 3_600_000;
-  const { clips } = await scan();
+  const { clips } = await archiveForScope(scope);
   const days = new Set();
   for (const clip of clips) {
     if (!availableClip(clip) || clip.start >= end || clip.end <= start) continue;
@@ -826,10 +948,10 @@ async function archiveMonth(month) {
   return { days: [...days].sort() };
 }
 
-async function archiveDay(date) {
+async function archiveDay(date, scope) {
   const start = archiveDate(date);
   if (!Number.isFinite(start)) throw new RequestError(400, 'Выберите дату архива.');
-  const { clips } = await scan();
+  const { clips } = await archiveForScope(scope);
   return {
     start,
     segments: clips.filter(clip => availableClip(clip) && clip.start < start + dayMs && clip.end > start)
@@ -842,14 +964,19 @@ async function removePlayback(id, entry) {
   playback.delete(id);
 }
 
-async function leasePlayback(id) {
+async function leasePlayback(id, scope) {
   if (!/^session-\d{13}-[0-9a-f-]{36}\/part-\d{9}\.ts$/.test(id ?? '')) {
     throw new RequestError(404, 'Фрагмент архива недоступен.');
   }
-  const cached = playback.get(id);
+  if (scope && scope !== 'legacy' && scope !== 'camera') throw new RequestError(400, 'Выберите архив камеры.');
+  const cacheId = `${scope === 'legacy' ? 'legacy' : settings.cameraId}/${id}`;
+  const { clips } = await archiveForScope(scope);
+  const clip = clips.find(item => availableClip(item) && playbackId(item) === id);
+  if (!clip) throw new RequestError(404, 'Фрагмент больше не доступен. Обновите день архива.');
+  const cached = playback.get(cacheId);
   if (cached) {
-    playback.delete(id);
-    playback.set(id, cached);
+    playback.delete(cacheId);
+    playback.set(cacheId, cached);
     cached.readers++;
     return cached;
   }
@@ -858,16 +985,13 @@ async function leasePlayback(id) {
     if (!idle) throw new RequestError(409, 'Дождитесь загрузки текущего фрагмента.');
     await removePlayback(...idle);
   }
-  const { clips } = await scan();
-  const clip = clips.find(item => availableClip(item) && playbackId(item) === id);
-  if (!clip) throw new RequestError(404, 'Фрагмент больше не доступен. Обновите день архива.');
   const staged = await createSnapshot({ clips: [clip] }, clip.start, clip.end);
   const controller = new AbortController();
   const entry = {
-    directory: staged.directory, readers: 1, controller,
+    directory: staged.directory, readers: 1, controller, cacheId,
     file: playbackMp4(staged, controller.signal).catch(() => null),
   };
-  playback.set(id, entry);
+  playback.set(cacheId, entry);
   return entry;
 }
 
@@ -884,8 +1008,8 @@ function mediaRange(header, size) {
   return start <= end ? { start, end } : null;
 }
 
-async function servePlayback(request, response, id) {
-  const entry = await serialize(() => leasePlayback(id));
+async function servePlayback(request, response, id, scope) {
+  const entry = await serialize(() => leasePlayback(id, scope));
   try {
     const file = await entry.file;
     if (!file) throw new RequestError(422, 'Не удалось подготовить этот фрагмент к просмотру.');
@@ -906,7 +1030,7 @@ async function servePlayback(request, response, id) {
   } finally {
     entry.readers--;
     if (!(await entry.file) && entry.readers === 0) {
-      await serialize(() => entry.readers === 0 && playback.get(id) === entry && removePlayback(id, entry));
+      await serialize(() => entry.readers === 0 && playback.get(entry.cacheId) === entry && removePlayback(entry.cacheId, entry));
     }
   }
 }
@@ -932,7 +1056,7 @@ function exportRegion(region) {
   return { size, x, y };
 }
 
-async function beginExport({ start, end, region }) {
+async function beginExport({ start, end, region, scope }) {
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= end
     || start < 0 || end > Date.now() + 60_000) {
     throw new RequestError(400, 'Проверьте даты. Конец должен быть позже начала и не в будущем.');
@@ -940,12 +1064,13 @@ async function beginExport({ start, end, region }) {
   if (job?.state === 'working' || job?.downloading) throw new RequestError(409, 'Дождитесь окончания текущей выгрузки.');
   const crop = exportRegion(region);
   await clearJob();
-  const archive = await scan();
+  const archive = await archiveForScope(scope);
   const frozen = await createSnapshot(archive, start, end);
   const archiveKey = planSettingsKey();
   const current = {
     id: randomUUID(), state: 'working', message: '', controller: new AbortController(),
     directory: frozen.directory, progress: { stage: 'preparing' },
+    archiveLabel: scope === 'legacy' ? 'Старый архив' : (cameras.find(camera => camera.id === settings.cameraId)?.name || 'Выбранная камера'),
   };
   job = current;
   current.promise = (async () => {
@@ -1020,13 +1145,13 @@ async function handle(request, response) {
     }
     if (route.pathname === '/api/state') return json(response, 200, status());
     if (route.pathname === '/api/archive/day') {
-      return json(response, 200, await serialize(() => archiveDay(route.searchParams.get('date'))));
+      return json(response, 200, await serialize(() => archiveDay(route.searchParams.get('date'), route.searchParams.get('scope'))));
     }
     if (route.pathname === '/api/archive/month') {
-      return json(response, 200, await serialize(() => archiveMonth(route.searchParams.get('month'))));
+      return json(response, 200, await serialize(() => archiveMonth(route.searchParams.get('month'), route.searchParams.get('scope'))));
     }
     if (route.pathname === '/api/archive/video') {
-      return servePlayback(request, response, route.searchParams.get('id'));
+      return servePlayback(request, response, route.searchParams.get('id'), route.searchParams.get('scope'));
     }
     if (route.pathname === '/api/frame') {
       previewAt = Date.now();
@@ -1069,6 +1194,7 @@ async function handle(request, response) {
     const body = await readJson(request);
     if (route.pathname === '/api/open-recording-folder') return json(response, 200, await openRecordingFolder());
     if (route.pathname === '/api/cameras') return json(response, 200, await serialize(() => saveCamera(body)));
+    if (route.pathname === '/api/archive/bind-legacy') return json(response, 200, await serialize(() => bindLegacyArchive(body)));
     if (route.pathname === '/api/camera/switch') return json(response, 200, await serialize(() => switchCamera(body)));
     if (route.pathname === '/api/camera/find-stream') return json(response, 200, await findCameraStream(body));
     if (route.pathname === '/api/settings') return json(response, 200, await serialize(() => saveSettings(body)));

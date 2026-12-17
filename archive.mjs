@@ -25,10 +25,17 @@ async function readOptional(file) {
   }
 }
 
-export async function archivePath(folder, create = false) {
+export async function archivePath(folder, create = false, cameraId = null) {
   if (create) await fs.mkdir(folder, { recursive: true });
-  const root = path.join(folder, archiveName);
-  if (create) await fs.mkdir(root, { recursive: true });
+  const base = path.join(folder, archiveName);
+  if (create) await fs.mkdir(base, { recursive: true });
+  const baseInfo = await fs.lstat(base).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (baseInfo && !baseInfo.isDirectory()) throw new Error('В папке архива ожидается обычный каталог Camera Archive.');
+  if (cameraId !== null && !/^[0-9a-f-]{36}$/.test(cameraId)) throw new Error('Недопустимый идентификатор камеры.');
+  const root = cameraId ? path.join(base, `camera-${cameraId}`) : base;
+  if (create && cameraId) await fs.mkdir(root, { recursive: true });
   const info = await fs.lstat(root).catch(error => {
     if (error.code !== 'ENOENT') throw error;
   });
@@ -36,8 +43,8 @@ export async function archivePath(folder, create = false) {
   return root;
 }
 
-export async function newSession(folder, id = randomUUID()) {
-  const root = await archivePath(folder, true);
+export async function newSession(folder, id = randomUUID(), cameraId = null) {
+  const root = await archivePath(folder, true, cameraId);
   const directory = path.join(root, `session-${Date.now()}-${id}`);
   await fs.mkdir(directory);
   return directory;
@@ -47,8 +54,8 @@ export function segmentLimit(settings) {
   return Math.min(settings.seconds, Math.floor(settings.maxBytes / 1_400_000));
 }
 
-export async function inventory(folder, active) {
-  const root = await archivePath(folder);
+export async function inventory(folder, active, cameraId = null, readOnly = false) {
+  const root = await archivePath(folder, false, cameraId);
   const clips = [];
   let overhead = 0;
   for (const session of await filesOrEmpty(root)) {
@@ -67,7 +74,7 @@ export async function inventory(folder, active) {
     parts.sort((left, right) => left.name.localeCompare(right.name));
 
     if (parts.length === 0 && directory !== active) {
-      await cleanSession(directory);
+      if (!readOnly) await cleanSession(directory);
       continue;
     }
     if (parts.length === 0) continue;
@@ -77,7 +84,7 @@ export async function inventory(folder, active) {
     if (!anchor) {
       anchor = parts.find(part => part.name === startFile)?.stat.birthtimeMs
         ?? Number(session.name.slice(8, 21));
-      await fs.writeFile(anchorPath, String(anchor));
+      if (!readOnly) await fs.writeFile(anchorPath, String(anchor));
     }
     const csv = await readOptional(path.join(directory, 'segments.csv'));
     overhead += Buffer.byteLength(csv) + String(anchor).length;
@@ -104,6 +111,21 @@ export async function inventory(folder, active) {
   }
   clips.sort((left, right) => left.start - right.start || left.file.localeCompare(right.file));
   return { clips, overhead };
+}
+
+export async function inventoryCameras(folder, active) {
+  const root = await archivePath(folder);
+  const archives = [];
+  for (const entry of await filesOrEmpty(root)) {
+    const match = /^camera-([0-9a-f-]{36})$/.exec(entry.name);
+    if (!entry.isDirectory() || !match) continue;
+    const archive = await inventory(folder, active, match[1]);
+    archives.push(archive);
+  }
+  return {
+    clips: archives.flatMap(archive => archive.clips).sort((a, b) => a.start - b.start || a.file.localeCompare(b.file)),
+    overhead: archives.reduce((total, archive) => total + archive.overhead, 0),
+  };
 }
 
 async function cleanSession(directory) {

@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -132,9 +132,10 @@ async function mediaSizes(url, name, hash) {
 const [electronZips, [nsis, nsisPlugins], updateBase] = await Promise.all([
   Promise.all(variants.map(electronArchive)), nsisTools(), readUpdateBase(version, releaseRoot),
 ]);
-const defines = { VERSION: version, SETUP_FILE: path.join(output, 'CameraRecorder-Setup.exe'),
+const versionedSetup = `CameraRecorder-Setup-${version}.exe`;
+const defines = { VERSION: version, SETUP_FILE: path.join(output, versionedSetup),
   PLUGINS: path.join(nsisPlugins, 'plugins', 'x86-unicode') };
-const files = ['CameraRecorder-Setup.exe'];
+const files = [versionedSetup, 'CameraRecorder-Setup.exe'];
 const makensis = path.join(nsis, 'Bin', 'makensis.exe');
 defines.DISK_SPACE_HELPER = path.join(staging, 'CameraRecorder-DiskSpace.exe');
 run(makensis, [`/DDISK_SPACE_HELPER=${defines.DISK_SPACE_HELPER}`, 'disk-space.nsi'], path.join(root, 'build'));
@@ -202,6 +203,8 @@ defines.REMOVE_RUNTIME = removal;
 run(makensis, [
   '/INPUTCHARSET', 'UTF8', ...Object.entries(defines).map(([name, value]) => `/D${name}=${value}`), 'setup.nsi',
 ], path.join(root, 'build'));
+// Older installed versions look for this exact name when checking GitHub.
+await copyFile(path.join(output, versionedSetup), path.join(output, 'CameraRecorder-Setup.exe'));
 
 const checksums = await Promise.all(files.map(async file => `${await sha256(path.join(output, file))}  ${file}`));
 await writeFile(path.join(output, 'SHA256SUMS.txt'), `${checksums.join('\n')}\n`);

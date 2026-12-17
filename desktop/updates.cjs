@@ -2,7 +2,6 @@ const { get } = require('node:https');
 
 const project = 'BorodkinIvan/camera-recorder';
 const latestRelease = `https://api.github.com/repos/${project}/releases/latest`;
-const installerName = 'CameraRecorder-Setup.exe';
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 function parseVersion(value) {
@@ -17,9 +16,11 @@ function selectInstaller(release, installed) {
   if (!available || !current || release.draft || release.prerelease) return null;
   const difference = available.map((part, index) => part - current[index]).find(part => part !== 0);
   if (!(difference > 0)) return null;
-  const url = `https://github.com/${project}/releases/download/v${version}/${installerName}`;
-  if (!release.assets?.some(asset => asset.name === installerName && asset.browser_download_url === url)) return null;
-  return { version, url };
+  for (const installerName of [`CameraRecorder-Setup-${version}.exe`, 'CameraRecorder-Setup.exe']) {
+    const url = `https://github.com/${project}/releases/download/v${version}/${installerName}`;
+    if (release.assets?.some(asset => asset.name === installerName && asset.browser_download_url === url)) return { version, url };
+  }
+  return null;
 }
 
 async function installerUpdate(installed) {

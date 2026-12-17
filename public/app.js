@@ -39,6 +39,9 @@ function formatVideoDuration(durationMs) {
 
 let state;
 let dirty = false;
+let recorderDirty = false;
+let cameraDirty = false;
+function updateDirty() { dirty = recorderDirty || cameraDirty; }
 let busy = false;
 let previewSaving = false;
 let pendingPreview;
@@ -56,6 +59,8 @@ let dismissedExport;
 let discardingExport;
 let discardedExport;
 let archiveMode = false;
+let archiveScope = 'camera';
+let legacyPromptDeferred = false;
 let scheduleForm;
 let selectedCameraId = '';
 
@@ -67,12 +72,45 @@ const compactRestore = byId('compact-restore');
 const compactResize = byId('compact-resize');
 const updateButton = byId('app-update');
 let changingCompactView = false;
-const archivePlayer = createArchivePlayer({ api, exportRange, formatVideoDuration, formatSize, renderExportProgress });
+const scopedArchiveApi = (url, data) => api(url + (url.includes('?') ? '&' : '?') + 'scope=' + encodeURIComponent(archiveScope), data);
+const archivePlayer = createArchivePlayer({ api: scopedArchiveApi, exportRange, formatVideoDuration, formatSize, renderExportProgress, getArchiveScope: () => archiveScope });
 const liveRegion = createRegionTools('live');
 const setupDialog = byId('archive-setup');
 const setupForm = byId('archive-setup-form');
 const setupFolder = byId('archive-setup-folder');
 const setupLimit = byId('archive-setup-limit');
+const legacyDialog = byId('legacy-binding-dialog');
+
+function showLegacyBinding() {
+  if (!state?.legacyStorage?.count || legacyDialog.open) return;
+  legacyPromptDeferred = true;
+  const choice = byId('legacy-binding-camera');
+  choice.replaceChildren(new Option('Выберите вариант', ''), new Option('Оставить отдельно', 'separate'),
+    ...(state.cameras ?? []).map(camera => new Option(camera.name, camera.id)));
+  choice.value = state.legacyBinding.pending ? '' : (state.legacyBinding.cameraId || 'separate');
+  byId('legacy-binding-error').hidden = true;
+  legacyDialog.showModal();
+}
+byId('legacy-binding-open').addEventListener('click', showLegacyBinding);
+byId('legacy-binding-later').addEventListener('click', () => legacyDialog.close());
+byId('legacy-binding-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const choice = byId('legacy-binding-camera').value;
+  const submit = event.currentTarget.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  try {
+    state = await api('/api/archive/bind-legacy', { cameraId: choice === 'separate' ? '' : choice });
+    legacyDialog.close();
+    if (archiveMode) {
+      archivePlayer.close(true);
+      archivePlayer.open((archiveScope === 'legacy' ? state.legacyStorage : state.storage).last);
+    }
+    render(state);
+  } catch (error) {
+    byId('legacy-binding-error').textContent = error.message;
+    byId('legacy-binding-error').hidden = false;
+  } finally { submit.disabled = false; }
+});
 
 if (window.cameraDesktop?.availableUpdate) {
   const showUpdate = version => {
@@ -157,7 +195,7 @@ function setNotice(text = '', error = false) {
 
 function renderNotice() {
   const message = byId('notice');
-  const problem = appOffline ? 'Видеорегистратор недоступен. Проверьте окно приложения.' : state?.archiveIssue
+  const problem = appOffline ? 'Видеорегистратор недоступен. Проверьте окно приложения.' : state?.credentialsIssue || state?.legacyBindingsIssue || state?.archiveIssue
     || (state?.wanted ? state.captureIssue : '');
   const text = problem || notice || (state?.demo ? 'Открыт тестовый видеопоток.' : '');
   if (text !== lastNotice) dismissedNotice = '';
@@ -173,10 +211,19 @@ byId('notice-close').addEventListener('click', () => {
 });
 
 function fillSettings() {
-  const { folder, maxBytes, seconds, url, username } = state.settings;
+  fillRecorderSettings();
+  fillCameraSettings();
+}
+
+function fillRecorderSettings() {
+  const { folder, maxBytes, seconds } = state.settings;
   byId('folder').value = folder;
   byId('limit').value = maxBytes / 1e9;
   byId('seconds').value = seconds;
+}
+
+function fillCameraSettings() {
+  const { url, username } = state.settings;
   byId('url').value = url;
   byId('username').value = username;
   byId('password').value = '';
@@ -289,7 +336,6 @@ function render(next) {
   if (firstRender) {
     fillSettings();
     fillPreviewSettings();
-    byId('connection').open = !state.demo && !state.passwordSet;
     if (state.initialSetup && window.cameraDesktop) showArchiveSetup();
   }
   const controlsDisabled = appOffline || busy;
@@ -310,10 +356,15 @@ function render(next) {
   }
   scheduleForm?.render(state, appOffline);
   const settingsDisabled = controlsDisabled || state.wanted;
-  byId('folder').disabled = settingsDisabled;
+  const scheduled = state.schedule?.phase === 'scheduled';
+  byId('folder').disabled = settingsDisabled || scheduled;
+  byId('folder-schedule-note').hidden = !scheduled;
   byId('settings-fields').disabled = settingsDisabled;
+  byId('camera-fields').disabled = settingsDisabled || scheduled;
+  byId('camera-schedule-note').hidden = !scheduled;
   byId('open-recording-folder').disabled = Boolean(appOffline || !state.canOpenFolder);
   byId('save-settings').disabled = settingsDisabled;
+  byId('save-camera').disabled = settingsDisabled || scheduled;
   byId('preview-fields').hidden = archiveMode || !state.previewControlsAvailable;
   byId('preview-fields').disabled = appOffline;
   byId('archive-date-controls').hidden = !archiveMode;
@@ -330,18 +381,31 @@ function render(next) {
     ? `При таком размере архива файлы будут длиться до ${state.seconds} с. Старые записи удаляются по мере заполнения.`
     : 'При заполнении архива старые записи удаляются.';
 
-  const archive = state.storage;
-  byId('used-label').textContent = `${formatSize(archive.bytes)} из ${formatSize(state.settings.maxBytes)}`;
+  if (!state.legacyStorage?.count) archiveScope = 'camera';
+  for (const id of ['archive-scope', 'export-scope']) byId(id).value = archiveScope;
+  for (const id of ['archive-scope-label', 'export-scope-label']) byId(id).hidden = !state.legacyStorage?.count;
+  const archive = archiveScope === 'legacy' ? state.legacyStorage : state.storage;
+  byId('used-label').textContent = `${formatSize(state.storage.bytes)} из ${formatSize(state.settings.maxBytes)}`;
   byId('used').max = state.settings.maxBytes;
-  byId('used').value = archive.bytes;
+  byId('used').value = state.storage.bytes;
   byId('archive-count').textContent = archive.count;
   byId('archive-first').textContent = displayDate(archive.first);
   byId('archive-last').textContent = displayDate(archive.last);
   byId('archive-duration').textContent = formatArchiveDuration(archive.durationMs);
+  const legacyInfo = byId('legacy-binding-info');
+  legacyInfo.hidden = !state.legacyStorage?.count;
+  if (!legacyInfo.hidden) {
+    const binding = state.legacyBinding;
+    const owner = state.cameras?.find(camera => camera.id === binding.cameraId)?.name;
+    byId('legacy-binding-description').textContent = binding.pending ? 'Старый архив сохранён отдельно.'
+      : owner ? `Старый архив отнесён к камере «${owner}».` : 'Старый архив сохранён отдельно.';
+  }
   byId('fill-range').disabled = !archive.first || appOffline;
   byId('export-fields').disabled = appOffline;
   renderNotice();
   renderExport();
+  if (state.legacyStorage?.count && state.legacyBinding?.pending && !state.legacyBindingsIssue
+    && !legacyPromptDeferred && !document.querySelector('dialog[open]')) showLegacyBinding();
   if (!archiveMode && watching && (!state.live || appOffline)) showWaiting();
 }
 
@@ -350,7 +414,7 @@ function exportMessage(current) {
   const seconds = current.info.available / 1000;
   const duration = seconds >= 60 ? formatVideoDuration(current.info.available) : `${numberFormat.format(seconds)} с`;
   const size = current.info.size ? ` · ${formatSize(current.info.size)}` : '';
-  const message = `Готово к скачиванию. ${duration}${size}.`;
+  const message = `Готово к скачиванию. ${current.archiveLabel || 'Архив'}: ${duration}${size}.`;
   const gaps = current.info.gaps?.filter(gap => gap.end - gap.start >= 1000);
   if (!gaps?.length) return message;
   const formatTime = timestamp => dateInputFormat.format(Math.round(timestamp / 1000) * 1000);
@@ -434,6 +498,7 @@ async function poll() {
 
 function showWaiting() {
   preview.hidden = true;
+  byId('live-resolution').hidden = true;
   liveRegion.showMedia();
   byId('view-empty').hidden = false;
   byId('live-badge').hidden = true;
@@ -444,7 +509,12 @@ function showWaiting() {
 }
 
 preview.addEventListener('load', () => {
-  if (watching && !archiveMode && !preview.hidden) liveRegion.showMedia(preview);
+  if (watching && !archiveMode && !preview.hidden) {
+    liveRegion.showMedia(preview);
+    const resolution = byId('live-resolution');
+    resolution.textContent = `Просмотр: ${preview.naturalWidth}×${preview.naturalHeight}`;
+    resolution.hidden = !preview.naturalWidth || !preview.naturalHeight;
+  }
 });
 
 async function getFrame(version) {
@@ -500,13 +570,24 @@ byId('archive-mode').addEventListener('click', () => {
   byId('live-badge').hidden = true;
   render(state);
   if (archiveMode) {
-    archivePlayer.open(state.storage.last);
+    archivePlayer.open((archiveScope === 'legacy' ? state.legacyStorage : state.storage).last);
   } else {
     archivePlayer.close();
     showWaiting();
     if (watching) getFrame(viewVersion);
   }
 });
+
+for (const id of ['archive-scope', 'export-scope']) {
+  byId(id).addEventListener('change', event => {
+    archiveScope = event.currentTarget.value === 'legacy' ? 'legacy' : 'camera';
+    if (archiveMode) {
+      archivePlayer.close(true);
+      archivePlayer.open((archiveScope === 'legacy' ? state.legacyStorage : state.storage).last);
+    }
+    render(state);
+  });
+}
 
 function updateFullscreenButton() {
   const expanded = document.fullscreenElement === cameraPanel || cameraPanel.classList.contains('expanded');
@@ -597,7 +678,8 @@ document.addEventListener('keydown', event => {
   }
 });
 
-byId('settings-form').addEventListener('input', () => { dirty = true; renderQuickCamera(); });
+byId('settings-form').addEventListener('input', () => { recorderDirty = true; updateDirty(); renderQuickCamera(); });
+byId('camera-form').addEventListener('input', () => { cameraDirty = true; updateDirty(); renderQuickCamera(); });
 byId('saved-camera').addEventListener('change', event => {
   selectedCameraId = event.currentTarget.value;
   const camera = state.cameras?.find(item => item.id === selectedCameraId);
@@ -608,8 +690,15 @@ byId('saved-camera').addEventListener('change', event => {
   const same = camera && camera.url === state.settings.url && camera.username === state.settings.username;
   byId('password').placeholder = same && state.passwordSet ? 'Введён' : 'Введите пароль';
   byId('find-camera-feedback').hidden = true;
-  dirty = true;
+  byId('camera-url-confirm').hidden = true;
+  byId('confirm-same-camera').checked = false;
+  cameraDirty = true;
+  updateDirty();
   renderQuickCamera();
+});
+byId('url').addEventListener('input', () => {
+  byId('camera-url-confirm').hidden = true;
+  byId('confirm-same-camera').checked = false;
 });
 let pendingCameraId = '';
 const cameraPasswordDialog = byId('camera-password-dialog');
@@ -623,7 +712,9 @@ async function selectQuickCamera(id, password) {
     if (result.passwordRequired) {
       pendingCameraId = id;
       const camera = state.cameras.find(item => item.id === id);
-      byId('camera-password-caption').textContent = `Введите пароль для камеры «${camera?.name ?? ''}». Он сохранится только до выхода из программы.`;
+      byId('camera-password-caption').textContent = window.cameraDesktop
+        ? `Введите пароль для камеры «${camera?.name ?? ''}». Он будет защищён средствами Windows.`
+        : `Введите пароль для камеры «${camera?.name ?? ''}». Он сохранится до выхода из программы.`;
       byId('camera-switch-password').value = '';
       byId('camera-switch-error').hidden = true;
       cameraPasswordDialog.showModal();
@@ -634,6 +725,7 @@ async function selectQuickCamera(id, password) {
     pendingCameraId = '';
     byId('camera-switch-password').value = '';
     fillSettings();
+    archivePlayer.close(true);
     liveRegion.reset();
     byId('live-select-region').hidden = !watching;
     viewVersion++;
@@ -681,7 +773,8 @@ byId('find-camera-stream').addEventListener('click', async event => {
       return;
     }
     byId('url').value = result.url;
-    dirty = true;
+    cameraDirty = true;
+    updateDirty();
     feedback.textContent = `Поток найден: ${result.width}×${result.height}. Сохраните настройки.`;
   } catch (error) {
     feedback.textContent = error.message;
@@ -723,7 +816,8 @@ setupForm.addEventListener('submit', async event => {
   try {
     state = await api('/api/settings', settings);
     fillSettings();
-    dirty = false;
+    recorderDirty = cameraDirty = false;
+    updateDirty();
     setupDialog.close();
     render(state);
   } catch (error) {
@@ -762,33 +856,60 @@ byId('preview-fields').addEventListener('change', async () => {
     previewSaving = false;
   }
 });
-byId('settings-form').addEventListener('submit', async event => {
+async function submitSettings(event) {
   event.preventDefault();
-  const body = {
-    folder: byId('folder').value.trim(), maxBytes: Math.round(byId('limit').valueAsNumber * 1e9),
-    seconds: byId('seconds').valueAsNumber, url: byId('url').value.trim(),
-    username: byId('username').value, password: byId('password').value,
+  const isCamera = event.currentTarget.id === 'camera-form';
+  const name = byId('camera-name').value.trim();
+  if (isCamera && name && state.cameras?.some(camera => camera.id !== selectedCameraId
+    && camera.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+    setNotice('Камера с таким названием уже есть.', true);
+    return;
+  }
+  const body = isCamera ? {
+    ...state.settings, url: byId('url').value.trim(), username: byId('username').value,
+    password: byId('password').value, cameraId: selectedCameraId,
+    confirmSameCamera: byId('confirm-same-camera').checked,
+  } : {
+    ...state.settings, folder: byId('folder').value.trim(), maxBytes: Math.round(byId('limit').valueAsNumber * 1e9),
+    seconds: byId('seconds').valueAsNumber, password: '',
   };
+  const previousCameraId = state.settings.cameraId;
+  const previousFolder = state.settings.folder;
   busy = true;
   render(state);
   try {
     state = await api('/api/settings', body);
-    const name = byId('camera-name').value.trim();
-    if (name && state.settings.url) {
+    if (isCamera && name && state.settings.url) {
       const saved = await api('/api/cameras', { id: selectedCameraId, name });
       selectedCameraId = saved.id;
       state.cameras = saved.cameras;
     }
-    fillSettings();
-    dirty = false;
-    setNotice('Настройки сохранены.');
+    if (isCamera) {
+      fillCameraSettings();
+      byId('camera-url-confirm').hidden = true;
+      byId('confirm-same-camera').checked = false;
+      cameraDirty = false;
+    } else {
+      fillRecorderSettings();
+      recorderDirty = false;
+    }
+    updateDirty();
+    if (previousCameraId !== state.settings.cameraId || previousFolder !== state.settings.folder) {
+      if (!state.legacyStorage?.count) archiveScope = 'camera';
+      archivePlayer.close(true);
+      if (archiveMode) archivePlayer.open((archiveScope === 'legacy' ? state.legacyStorage : state.storage).last);
+    }
+    setNotice(isCamera ? 'Камера сохранена.' : 'Настройки сохранены.');
   } catch (error) {
+    if (isCamera && error.message.startsWith('У этой камеры уже есть архив.')) byId('camera-url-confirm').hidden = false;
     setNotice(error.message, true);
   } finally {
     busy = false;
     render(state);
   }
-});
+}
+byId('settings-form').addEventListener('submit', submitSettings);
+byId('camera-form').addEventListener('submit', submitSettings);
 
 byId('record-button').addEventListener('click', async () => {
   if (!state.wanted && dirty) {
@@ -808,8 +929,9 @@ byId('record-button').addEventListener('click', async () => {
 });
 
 byId('fill-range').addEventListener('click', () => {
-  setBoundary('start', Math.floor(state.storage.first / 1000) * 1000);
-  setBoundary('end', Math.min(Date.now(), Math.ceil(state.storage.last / 1000) * 1000));
+  const archive = archiveScope === 'legacy' ? state.legacyStorage : state.storage;
+  setBoundary('start', Math.floor(archive.first / 1000) * 1000);
+  setBoundary('end', Math.min(Date.now(), Math.ceil(archive.last / 1000) * 1000));
   rangeError();
 });
 byId('recent-range').addEventListener('click', fillRecentRange);
@@ -859,7 +981,7 @@ async function exportRange(start, end, region) {
   rangeError();
   renderExport();
   try {
-    const { id } = await api('/api/export', { start, end, region });
+    const { id } = await api('/api/export', { start, end, region, scope: archiveScope });
     if (state.export?.id !== id) state.export = { id, state: 'working' };
     return id;
   } finally {
@@ -882,7 +1004,7 @@ byId('export-form').addEventListener('submit', async event => {
   catch (error) { rangeError(error.message); }
 });
 
-for (const id of ['settings-panel', 'export-panel']) {
+for (const id of ['settings-panel', 'connection-panel', 'export-panel']) {
   const panel = byId(id);
   const key = `camera.${id}.open`;
   try { panel.open = localStorage.getItem(key) === 'true'; }

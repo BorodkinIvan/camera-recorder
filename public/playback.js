@@ -156,7 +156,7 @@ export function createRegionTools(prefix, { onChange, onSelect } = {}) {
   };
 }
 
-export function createArchivePlayer({ api, exportRange, formatVideoDuration, formatSize, renderExportProgress }) {
+export function createArchivePlayer({ api, exportRange, formatVideoDuration, formatSize, renderExportProgress, getArchiveScope }) {
   const playButton = byId('archive-play');
   const speed = byId('archive-speed');
   const timeline = byId('archive-position');
@@ -367,7 +367,7 @@ export function createArchivePlayer({ api, exportRange, formatVideoDuration, for
   function changeSource(slot, clip) {
     slot.clip = clip;
     slot.video.defaultPlaybackRate = Number(speed.value);
-    slot.video.src = '/api/archive/video?id=' + encodeURIComponent(clip.id);
+    slot.video.src = '/api/archive/video?id=' + encodeURIComponent(clip.id) + '&scope=' + encodeURIComponent(getArchiveScope());
   }
 
   function startPlaying(slot) {
@@ -728,11 +728,12 @@ export function createArchivePlayer({ api, exportRange, formatVideoDuration, for
       opened = true;
       selectDate(selectedDate ?? dayFormat.format(latestRecording ?? Date.now()));
     },
-    close() {
+    close(resetDate = false) {
       opened = false;
       dayRequest++;
       stopMedia();
       closeCalendar();
+      if (resetDate) selectedDate = undefined;
     },
     renderExport: renderSelection,
   };
