@@ -19,6 +19,17 @@ button { cursor: pointer; }
 button:disabled, fieldset:disabled button { cursor: default; opacity: .48; }
 a { color: inherit; }
 h1, h2, p { margin: 0; }
+.window-titlebar {
+  height: 32px; display: flex; align-items: center; justify-content: space-between;
+  background: #edf2f8; color: #141a22; font-size: 12px; user-select: none;
+  -webkit-app-region: drag;
+}
+.window-title { display: flex; align-items: center; gap: 7px; padding-left: 10px; white-space: nowrap; }
+.window-title-icon { width: 15px; height: 12px; border: 2px solid #16383b; border-radius: 3px; background: #70e0ce; }
+.window-controls { align-self: stretch; display: flex; -webkit-app-region: no-drag; }
+.window-controls button { width: 46px; border: 0; background: transparent; color: inherit; font-size: 16px; }
+.window-controls button:hover:enabled { background: #d3dce6; }
+.window-controls #window-close:hover { background: #c42b1c; color: white; }
 .topbar { background: #161c25; border-bottom: 1px solid var(--line); }
 .topbar-inner, main { width: min(100% - 64px, 1510px); margin-inline: auto; }
 .topbar-inner { min-height: 84px; display: flex; justify-content: space-between; align-items: center; gap: 16px; padding-block: 8px; }
@@ -81,6 +92,12 @@ body.compact-view { min-width: 0; overflow: hidden; }
 .compact-view .camera {
   --compact-control-size: 24px;
   position: fixed; inset: 0; display: flex; flex-direction: column; border: 0; border-radius: 0;
+}
+.compact-view .window-titlebar { position: fixed; inset: 0 0 auto; z-index: 4; }
+.compact-view :is(.window-titlebar, .compact-restore, .compact-resize) { transition: opacity .25s ease; }
+.compact-view.compact-controls-hidden :is(.window-titlebar, .compact-restore, .compact-resize) { opacity: 0; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .compact-view :is(.window-titlebar, .compact-restore, .compact-resize) { transition: none; }
 }
 .compact-view .camera :is(.view, .live-player, .archive-player) { flex: 1; min-height: 0; }
 .compact-view .camera .view { aspect-ratio: auto; }

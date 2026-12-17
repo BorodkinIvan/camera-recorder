@@ -70,6 +70,16 @@ const fullscreenButton = byId('fullscreen-button');
 const compactButton = byId('compact-button');
 const compactRestore = byId('compact-restore');
 const compactResize = byId('compact-resize');
+const windowTitlebar = byId('window-titlebar');
+if (window.cameraDesktop?.windowControl) {
+  windowTitlebar.hidden = false;
+  for (const action of ['minimize', 'maximize', 'close']) {
+    byId(`window-${action}`).addEventListener('click', () => window.cameraDesktop.windowControl(action));
+  }
+  windowTitlebar.addEventListener('dblclick', event => {
+    if (!event.target.closest('button')) window.cameraDesktop.windowControl('maximize');
+  });
+}
 const updateButton = byId('app-update');
 let changingCompactView = false;
 const scopedArchiveApi = (url, data) => api(url + (url.includes('?') ? '&' : '?') + 'scope=' + encodeURIComponent(archiveScope), data);
@@ -627,6 +637,9 @@ async function changeCompactView(enabled) {
   try {
     await window.cameraDesktop.setCompactView(enabled, aspectRatio);
     document.body.classList.toggle('compact-view', enabled);
+    document.body.classList.remove('compact-controls-hidden');
+    clearTimeout(compactHideTimer);
+    byId('window-maximize').disabled = enabled;
     compactRestore.hidden = !enabled;
     compactResize.hidden = !enabled;
     (enabled ? compactRestore : compactButton).focus();
@@ -640,6 +653,25 @@ async function changeCompactView(enabled) {
 compactButton.addEventListener('click', () => changeCompactView(true));
 compactRestore.addEventListener('click', () => changeCompactView(false));
 let compactDrag;
+let compactHideTimer;
+let compactPointerInside = true;
+function updateCompactPointer(inside) {
+  compactPointerInside = inside;
+  clearTimeout(compactHideTimer);
+  if (!document.body.classList.contains('compact-view')) return;
+  if (inside) document.body.classList.remove('compact-controls-hidden');
+  else compactHideTimer = setTimeout(() => {
+    if (!compactPointerInside && !compactDrag && document.body.classList.contains('compact-view')) {
+      document.body.classList.add('compact-controls-hidden');
+    }
+  }, 3000);
+}
+window.cameraDesktop?.onCompactPointer?.(updateCompactPointer);
+document.addEventListener('focusin', event => {
+  if (event.target.closest('.window-titlebar, #compact-restore, #compact-resize')) {
+    document.body.classList.remove('compact-controls-hidden');
+  }
+});
 compactResize.addEventListener('pointerdown', event => {
   if (event.button !== 0 || !event.isPrimary) return;
   compactDrag = { x: event.screenX, y: event.screenY, width: innerWidth, ratio: innerWidth / innerHeight };
@@ -652,7 +684,10 @@ compactResize.addEventListener('pointermove', event => {
   const dy = (event.screenY - y) * ratio;
   window.cameraDesktop.resizeCompactView(width + (Math.abs(dx) >= Math.abs(dy) ? dx : dy));
 });
-compactResize.addEventListener('lostpointercapture', () => { compactDrag = undefined; });
+compactResize.addEventListener('lostpointercapture', () => {
+  compactDrag = undefined;
+  if (!compactPointerInside) updateCompactPointer(false);
+});
 compactResize.addEventListener('keydown', event => {
   const steps = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 };
   if (!steps[event.key]) return;

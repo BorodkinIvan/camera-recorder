@@ -24,6 +24,8 @@ let exiting = false;
 let canQuit = false;
 let confirmingExit = false;
 let regularWindow = null;
+let compactPointerTimer;
+let compactPointerInside;
 let availableUpdate = null;
 let updateCheck;
 
@@ -43,6 +45,7 @@ function openWindow() {
     height: 980,
     minWidth: 720,
     minHeight: 540,
+    frame: false,
     show: false,
     backgroundColor: '#11161d',
     webPreferences: {
@@ -90,8 +93,23 @@ function setCompactView(enabled, aspectRatio) {
     window.setMinimumSize(300, 160);
     window.setAspectRatio(aspectRatio);
     resizeCompactView(Math.min(560, 400 * aspectRatio));
+    compactPointerInside = undefined;
+    compactPointerTimer = setInterval(() => {
+      if (!window || window.isDestroyed() || !regularWindow) return;
+      const { x, y } = screen.getCursorScreenPoint();
+      const bounds = window.getBounds();
+      const inside = window.isVisible() && x >= bounds.x && y >= bounds.y
+        && x < bounds.x + bounds.width && y < bounds.y + bounds.height;
+      if (inside !== compactPointerInside) {
+        compactPointerInside = inside;
+        window.webContents.send('camera:compact-pointer', inside);
+      }
+    }, 250);
     return;
   }
+  clearInterval(compactPointerTimer);
+  compactPointerTimer = undefined;
+  compactPointerInside = undefined;
   const { bounds, maximized } = regularWindow;
   regularWindow = null;
   window.setAspectRatio(0);
@@ -202,6 +220,14 @@ async function start() {
     if (event.sender === window?.webContents && event.senderFrame?.url === `${server.origin}/`
       && regularWindow && Number.isFinite(width)) resizeCompactView(width);
   });
+  ipcMain.on('camera:window-control', (event, action) => {
+    if (event.sender !== window?.webContents || event.senderFrame?.url !== `${server.origin}/`) return;
+    if (action === 'minimize') window.minimize();
+    else if (action === 'maximize' && !regularWindow) {
+      if (window.isMaximized()) window.unmaximize();
+      else window.maximize();
+    } else if (action === 'close') window.close();
+  });
   ipcMain.handle('camera:choose-recording-folder', async (event, currentPath) => {
     if (event.sender !== window?.webContents || event.senderFrame?.url !== `${server.origin}/`) {
       throw new Error('Выбор папки доступен из окна видеорегистратора.');
@@ -263,6 +289,7 @@ if (!app.requestSingleInstanceLock()) {
     if (exiting) return;
     exiting = true;
     clearInterval(timer);
+    clearInterval(compactPointerTimer);
     setTaskbarDot();
     server.shutdown().finally(() => {
       canQuit = true;

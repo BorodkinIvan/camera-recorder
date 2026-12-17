@@ -8,6 +8,14 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
+  <div class="window-titlebar" id="window-titlebar" hidden>
+    <span class="window-title"><span class="window-title-icon" aria-hidden="true"></span>Видеорегистратор</span>
+    <div class="window-controls">
+      <button type="button" id="window-minimize" aria-label="Свернуть" title="Свернуть">&#x2212;</button>
+      <button type="button" id="window-maximize" aria-label="Развернуть или восстановить" title="Развернуть или восстановить">&#x25A1;</button>
+      <button type="button" id="window-close" aria-label="Закрыть в трей" title="Закрыть в трей">&#x00D7;</button>
+    </div>
+  </div>
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
