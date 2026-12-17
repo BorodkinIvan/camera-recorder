@@ -216,7 +216,6 @@
               <div><span>Общая длительность</span><strong id="archive-duration">—</strong></div>
               <div><span>Видеофайлы</span><strong id="archive-count">0</strong></div>
             </div>
-            <p class="help" id="legacy-binding-info" hidden><span id="legacy-binding-description"></span> <button class="text-button" id="legacy-binding-open" type="button">Изменить</button></p>
           </div>
         </section>
         <details class="panel panel-disclosure" id="settings-panel" aria-labelledby="settings-title">
@@ -247,6 +246,7 @@
             <div class="settings-actions">
               <button class="button primary" id="save-settings" type="submit" disabled>Сохранить настройки</button>
             </div>
+            <button class="text-button" id="legacy-binding-open" type="button" hidden>Привязка старых записей</button>
           </form>
         </details>
         <details class="panel panel-disclosure" id="connection-panel" aria-labelledby="connection-title">
@@ -347,7 +347,7 @@
     <form id="legacy-binding-form">
       <div class="schedule-heading"><h2 id="legacy-binding-title">Старые записи</h2></div>
       <p class="help">К какой камере отнести записи, сделанные до обновления? Если в них есть видео с разных камер или вы не уверены, оставьте старый архив отдельно.</p>
-      <p class="help">Файлы останутся на месте и не будут автоматически удаляться по лимиту архива. Привязку можно изменить в разделе «Архив».</p>
+      <p class="help">Файлы останутся на месте и не будут автоматически удаляться по лимиту архива. Привязку можно изменить в настройках видеорегистратора.</p>
       <label>Старый архив<select id="legacy-binding-camera" required><option value="">Выберите вариант</option><option value="separate">Оставить отдельно</option></select></label>
       <p class="range-error" id="legacy-binding-error" role="alert" hidden></p>
       <div class="camera-password-actions"><button class="button subtle" id="legacy-binding-later" type="button">Позже</button><button class="button primary" type="submit">Сохранить</button></div>

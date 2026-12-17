@@ -392,14 +392,7 @@ function render(next) {
   byId('archive-first').textContent = displayDate(archive.first);
   byId('archive-last').textContent = displayDate(archive.last);
   byId('archive-duration').textContent = formatArchiveDuration(archive.durationMs);
-  const legacyInfo = byId('legacy-binding-info');
-  legacyInfo.hidden = !state.legacyStorage?.count;
-  if (!legacyInfo.hidden) {
-    const binding = state.legacyBinding;
-    const owner = state.cameras?.find(camera => camera.id === binding.cameraId)?.name;
-    byId('legacy-binding-description').textContent = binding.pending ? 'Старый архив сохранён отдельно.'
-      : owner ? `Старый архив отнесён к камере «${owner}».` : 'Старый архив сохранён отдельно.';
-  }
+  byId('legacy-binding-open').hidden = !state.legacyStorage?.count;
   byId('fill-range').disabled = !archive.first || appOffline;
   byId('export-fields').disabled = appOffline;
   renderNotice();

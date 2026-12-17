@@ -1,6 +1,6 @@
 {
   "name": "camera-recorder",
-  "version": "1.1.10",
+  "version": "1.1.11",
   "private": true,
   "description": "Локальный видеорегистратор для Windows",
   "main": "desktop/main.cjs",
@@ -24,7 +24,10 @@
       "public/**/*"
     ],
     "extraResources": [
-      { "from": "build/ffmpeg", "to": "ffmpeg" }
+      {
+        "from": "build/ffmpeg",
+        "to": "ffmpeg"
+      }
     ],
     "win": {
       "icon": "desktop/icons/app.ico",
@@ -34,7 +37,9 @@
     "nsis": {
       "artifactName": "CameraRecorder-Offline-Setup-${version}.${ext}",
       "shortcutName": "Camera Recorder",
-      "installerLanguages": ["ru_RU"],
+      "installerLanguages": [
+        "ru_RU"
+      ],
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "selectPerMachineByDefault": false,

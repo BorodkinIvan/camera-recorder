@@ -749,10 +749,12 @@ async function findCameraStream(body) {
   const accountPassword = body.password || (url.host === (settings.url ? new URL(settings.url).host : '')
     && body.username.trim() === settings.username ? password : '');
   const original = (url.pathname && url.pathname !== '/') || url.search ? url.href : null;
-  const candidates = [original, '/live/main', '/streaming/video0'].filter(Boolean).map(candidate => {
+  const candidates = [original, '/live/main', '/streaming/video0', '/rtsp/streaming?channel=1&subtype=0'].filter(Boolean).map(candidate => {
     if (candidate.startsWith('/')) {
       const next = new URL(`rtsp://${url.host}`);
-      next.pathname = candidate;
+      const [pathname, search] = candidate.split('?');
+      next.pathname = pathname;
+      if (search) next.search = search;
       return next.href;
     }
     return candidate;
